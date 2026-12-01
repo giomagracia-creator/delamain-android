@@ -9,17 +9,24 @@ enum class SubCore(
     val directModelId: String,
     val openRouterModelId: String
 ) {
-    CLAUDE(
-        displayName = "Claude",
-        shortCode = "CLD",
-        specialty = "Strategy, planning, writing, coding & nuanced synthesis",
-        directModelId = "claude-sonnet-4-20250514",
-        openRouterModelId = "anthropic/claude-sonnet-4"
+    GEMINI(
+        displayName = "Gemini",
+        shortCode = "GEM",
+        specialty = "Head of Operations lead brain, fast multimodal orchestration & planning",
+        directModelId = "gemini-2.5-flash",
+        openRouterModelId = "google/gemini-2.5-flash"
+    ),
+    DEEPSEEK(
+        displayName = "DeepSeek",
+        shortCode = "DSK",
+        specialty = "Token-optimized heavy lifting, long summarization, coding & deep reasoning",
+        directModelId = "deepseek-chat",
+        openRouterModelId = "deepseek/deepseek-chat"
     ),
     GROK(
         displayName = "Grok",
         shortCode = "GRK",
-        specialty = "Real-time news, X context, fast direct analysis",
+        specialty = "Real-time news, X context & fast direct analysis",
         directModelId = "grok-3",
         openRouterModelId = "x-ai/grok-3"
     ),
@@ -30,30 +37,31 @@ enum class SubCore(
         directModelId = "grok-3-mini",
         openRouterModelId = "x-ai/grok-3-mini"
     ),
+    CLAUDE(
+        displayName = "Claude",
+        shortCode = "CLD",
+        specialty = "High-nuance strategy, writing & complex architecture",
+        directModelId = "claude-sonnet-4-20250514",
+        openRouterModelId = "anthropic/claude-sonnet-4"
+    ),
     CHATGPT(
         displayName = "ChatGPT",
         shortCode = "GPT",
         specialty = "General operations, structured drafts & multimodal ops",
         directModelId = "gpt-4o",
         openRouterModelId = "openai/gpt-4o"
-    ),
-    DEEPSEEK(
-        displayName = "DeepSeek",
-        shortCode = "DSK",
-        specialty = "Deep technical reasoning, math & cost-efficient analysis",
-        directModelId = "deepseek-reasoner",
-        openRouterModelId = "deepseek/deepseek-r1"
     )
 }
 
 enum class OperationMode(val label: String) {
     AUTO_DELEGATE("Auto-Delegate"),
     COUNCIL("Council Consensus"),
-    DIRECT_CLAUDE("Claude Only"),
-    DIRECT_GROK("Grok Only"),
+    DIRECT_GEMINI("Gemini Brain"),
+    DIRECT_DEEPSEEK("DeepSeek (Saver)"),
+    DIRECT_GROK("Grok"),
     DIRECT_GROK_BOT("Grok Bot"),
-    DIRECT_DEEPSEEK("DeepSeek Only"),
-    DIRECT_CHATGPT("ChatGPT Only")
+    DIRECT_CLAUDE("Claude"),
+    DIRECT_CHATGPT("ChatGPT")
 }
 
 enum class DelamainAvatarState {
@@ -81,6 +89,8 @@ enum class ActionType {
     OPEN_APP,
     TRIGGER_GROK_BOT,
     DRIVE_GROK_APP,
+    INSTALL_PLAY_APP,
+    UNINSTALL_APP,
     UI_TAP_TEXT,
     UI_TYPE_TEXT,
     READ_SCREEN,

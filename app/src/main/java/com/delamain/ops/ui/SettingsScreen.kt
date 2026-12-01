@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,11 +62,16 @@ fun SettingsScreen(
     val context = LocalContext.current
     val vault = remember { DelamainApp.instance.vault }
 
+    // Lead brain & optimizer
+    var leadBrain by remember { mutableStateOf(vault.leadBrain) }
+    var deepSeekOptimizer by remember { mutableStateOf(vault.deepSeekTokenOptimizer) }
+
     // Direct provider API keys
-    var anthropicKey by remember { mutableStateOf(vault.anthropicApiKey) }
-    var xaiKey by remember { mutableStateOf(vault.xaiApiKey) }
-    var openAiKey by remember { mutableStateOf(vault.openAiApiKey) }
+    var geminiKey by remember { mutableStateOf(vault.geminiApiKey) }
     var deepSeekKey by remember { mutableStateOf(vault.deepSeekApiKey) }
+    var xaiKey by remember { mutableStateOf(vault.xaiApiKey) }
+    var anthropicKey by remember { mutableStateOf(vault.anthropicApiKey) }
+    var openAiKey by remember { mutableStateOf(vault.openAiApiKey) }
     var openRouterKey by remember { mutableStateOf(vault.openRouterApiKey) }
 
     // Grok App & Account Switcher
@@ -74,11 +81,12 @@ fun SettingsScreen(
     var grokPrompt by remember { mutableStateOf(vault.grokBotSystemPrompt) }
 
     // Model IDs
-    var claudeModel by remember { mutableStateOf(vault.getModelId(SubCore.CLAUDE)) }
+    var geminiModel by remember { mutableStateOf(vault.getModelId(SubCore.GEMINI)) }
+    var deepseekModel by remember { mutableStateOf(vault.getModelId(SubCore.DEEPSEEK)) }
     var grokModel by remember { mutableStateOf(vault.getModelId(SubCore.GROK)) }
     var grokBotModel by remember { mutableStateOf(vault.getModelId(SubCore.GROK_BOT)) }
+    var claudeModel by remember { mutableStateOf(vault.getModelId(SubCore.CLAUDE)) }
     var gptModel by remember { mutableStateOf(vault.getModelId(SubCore.CHATGPT)) }
-    var deepseekModel by remember { mutableStateOf(vault.getModelId(SubCore.DEEPSEEK)) }
 
     var autoSpeak by remember { mutableStateOf(vault.voiceAutoSpeak) }
     var savedNotice by remember { mutableStateOf(false) }
@@ -91,17 +99,74 @@ fun SettingsScreen(
             .background(ObsidianBg)
     ) {
         item {
-            SectionCard(title = "DIRECT AI PROVIDER API KEYS (0% MIDDLEMAN FEE)") {
+            SectionCard(title = "LEAD BRAIN & DEEPSEEK TOKEN OPTIMIZER") {
                 Text(
-                    text = "Paste your direct API keys below. Stored encrypted in Android Keystore on your Galaxy S25 Ultra. Council Mode automatically uses every provider you configure.",
+                    text = "Choose Delamain's primary Head-of-Operations brain (default: Gemini). Enable DeepSeek Token Optimizer to automatically offload heavy summaries, research, and coding to DeepSeek.",
                     color = DelamainTextMuted,
                     style = MaterialTheme.typography.bodySmall
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                SecretKeyField("Claude (Anthropic API Key)", anthropicKey) { anthropicKey = it; savedNotice = false }
-                SecretKeyField("Grok / Grok Bot (xAI API Key)", xaiKey) { xaiKey = it; savedNotice = false }
-                SecretKeyField("ChatGPT (OpenAI API Key)", openAiKey) { openAiKey = it; savedNotice = false }
-                SecretKeyField("DeepSeek API Key", deepSeekKey) { deepSeekKey = it; savedNotice = false }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    listOf(
+                        SubCore.GEMINI,
+                        SubCore.DEEPSEEK,
+                        SubCore.GROK,
+                        SubCore.CLAUDE,
+                        SubCore.CHATGPT
+                    ).forEach { core ->
+                        val selected = leadBrain == core
+                        FilterChip(
+                            selected = selected,
+                            onClick = { leadBrain = core; savedNotice = false },
+                            label = { Text(core.displayName) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = DelamainCyan.copy(alpha = 0.22f),
+                                selectedLabelColor = DelamainCyan,
+                                containerColor = ObsidianSurface
+                            )
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("DeepSeek Token Optimizer", color = DelamainTextPrimary, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Routes long/heavy prompts to DeepSeek to save Gemini tokens",
+                            color = DelamainTextMuted,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Switch(
+                        checked = deepSeekOptimizer,
+                        onCheckedChange = {
+                            deepSeekOptimizer = it
+                            vault.deepSeekTokenOptimizer = it
+                        }
+                    )
+                }
+            }
+        }
+
+        item {
+            SectionCard(title = "DIRECT AI PROVIDER API KEYS (0% MIDDLEMAN FEE)") {
+                Text(
+                    text = "Paste your direct keys below (encrypted in Android Keystore). Get your Gemini API key at aistudio.google.com.",
+                    color = DelamainTextMuted,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                SecretKeyField("Google Gemini API Key (Lead Brain)", geminiKey) { geminiKey = it; savedNotice = false }
+                SecretKeyField("DeepSeek API Key (Token Optimizer)", deepSeekKey) { deepSeekKey = it; savedNotice = false }
+                SecretKeyField("xAI API Key (Grok & Grok Bot)", xaiKey) { xaiKey = it; savedNotice = false }
+                SecretKeyField("Anthropic API Key (Claude - Optional)", anthropicKey) { anthropicKey = it; savedNotice = false }
+                SecretKeyField("OpenAI API Key (ChatGPT - Optional)", openAiKey) { openAiKey = it; savedNotice = false }
                 Spacer(modifier = Modifier.height(6.dp))
                 SecretKeyField("Optional: OpenRouter Fallback Key", openRouterKey) { openRouterKey = it; savedNotice = false }
             }
@@ -175,11 +240,12 @@ fun SettingsScreen(
 
         item {
             SectionCard(title = "DIRECT MODEL IDS") {
-                ModelField("Claude Model", claudeModel) { claudeModel = it; savedNotice = false }
+                ModelField("Gemini Lead Model", geminiModel) { geminiModel = it; savedNotice = false }
+                ModelField("DeepSeek Optimizer Model", deepseekModel) { deepseekModel = it; savedNotice = false }
                 ModelField("Grok Model", grokModel) { grokModel = it; savedNotice = false }
                 ModelField("Grok Bot Model", grokBotModel) { grokBotModel = it; savedNotice = false }
+                ModelField("Claude Model", claudeModel) { claudeModel = it; savedNotice = false }
                 ModelField("ChatGPT Model", gptModel) { gptModel = it; savedNotice = false }
-                ModelField("DeepSeek Model", deepseekModel) { deepseekModel = it; savedNotice = false }
             }
         }
 
@@ -211,33 +277,37 @@ fun SettingsScreen(
         item {
             Button(
                 onClick = {
-                    vault.anthropicApiKey = anthropicKey
-                    vault.xaiApiKey = xaiKey
-                    vault.openAiApiKey = openAiKey
+                    vault.leadBrain = leadBrain
+                    vault.deepSeekTokenOptimizer = deepSeekOptimizer
+                    vault.geminiApiKey = geminiKey
                     vault.deepSeekApiKey = deepSeekKey
+                    vault.xaiApiKey = xaiKey
+                    vault.anthropicApiKey = anthropicKey
+                    vault.openAiApiKey = openAiKey
                     vault.openRouterApiKey = openRouterKey
                     vault.grokAppPackage = grokAppPackage
                     vault.grokAccountsCsv = grokAccounts
                     vault.grokBotWebhookUrl = grokWebhook
                     vault.grokBotSystemPrompt = grokPrompt
-                    vault.setModelId(SubCore.CLAUDE, claudeModel)
+                    vault.setModelId(SubCore.GEMINI, geminiModel)
+                    vault.setModelId(SubCore.DEEPSEEK, deepseekModel)
                     vault.setModelId(SubCore.GROK, grokModel)
                     vault.setModelId(SubCore.GROK_BOT, grokBotModel)
+                    vault.setModelId(SubCore.CLAUDE, claudeModel)
                     vault.setModelId(SubCore.CHATGPT, gptModel)
-                    vault.setModelId(SubCore.DEEPSEEK, deepseekModel)
                     savedNotice = true
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = DelamainCyan, contentColor = ObsidianBg),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(if (savedNotice) "Saved to Secure Vault ✓" else "Save Keys & Grok App Settings", fontWeight = FontWeight.Bold)
+                Text(if (savedNotice) "Saved to Secure Vault ✓" else "Save Brain, Keys & Grok Settings", fontWeight = FontWeight.Bold)
             }
         }
 
         item {
             SectionCard(title = "GALAXY S25 ULTRA BRIDGE SETUP") {
                 StatusLine("Notification / RCS Bridge", DelamainNotificationListener.isConnected)
-                StatusLine("Accessibility Touch & Keyboard Bridge", DelamainAccessibilityService.isConnected)
+                StatusLine("Accessibility (Touch, Grok & Play Store)", DelamainAccessibilityService.isConnected)
                 Spacer(modifier = Modifier.height(10.dp))
 
                 OutlinedButton(
@@ -267,7 +337,7 @@ fun SettingsScreen(
                     border = BorderStroke(1.dp, DelamainCyan),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("3. Enable Accessibility (Touch, Keyboard & Grok App)", color = DelamainCyan)
+                    Text("3. Enable Accessibility (Grok App & Play Store)", color = DelamainCyan)
                 }
                 Spacer(modifier = Modifier.height(6.dp))
 

@@ -198,6 +198,63 @@ class DelamainAccessibilityService : AccessibilityService() {
         return Result.success(summary.trim())
     }
 
+    /**
+     * Opens Google Play Store for an app (by name or package ID) and taps Install
+     * after the user has explicitly approved the Tier-2 card inside Delamain.
+     */
+    suspend fun installFromPlayStore(
+        phoneBridge: PhoneBridge,
+        appQueryOrPackage: String
+    ): Result<String> {
+        val openRes = phoneBridge.openPlayStoreForApp(appQueryOrPackage)
+        if (openRes.isFailure) return openRes
+
+        val steps = mutableListOf(openRes.getOrDefault("Opened Play Store"))
+        delay(2200L)
+
+        // If Play Store already shows an Install button (exact package or top featured result), tap it.
+        if (tapNodeByTextOrDesc(listOf("install"))) {
+            steps.add("Tapped Install in Google Play Store")
+            return Result.success(steps.joinToString(" → "))
+        }
+
+        // Otherwise tap the matching app card from search results, then tap Install.
+        if (tapNodeByTextOrDesc(listOf(appQueryOrPackage))) {
+            steps.add("Selected '$appQueryOrPackage' listing")
+            delay(1800L)
+            if (tapNodeByTextOrDesc(listOf("install"))) {
+                steps.add("Tapped Install")
+            } else {
+                steps.add("Listing opened (already installed or tap Install manually)")
+            }
+        } else {
+            steps.add("Play Store search ready — tap the app to finish install")
+        }
+
+        return Result.success(steps.joinToString(" → "))
+    }
+
+    /**
+     * Triggers Android's native uninstall dialog and assists with confirming OK/Uninstall
+     * after the user has already explicitly approved the Tier-2 card in Delamain.
+     */
+    suspend fun uninstallAppWithAssist(
+        phoneBridge: PhoneBridge,
+        appQueryOrPackage: String
+    ): Result<String> {
+        val reqRes = phoneBridge.requestUninstallApp(appQueryOrPackage)
+        if (reqRes.isFailure) return reqRes
+
+        delay(1200L)
+        val confirmed = tapNodeByTextOrDesc(listOf("uninstall", "ok"))
+        val note = if (confirmed) {
+            "${reqRes.getOrDefault("Uninstall triggered")} → Confirmed system prompt"
+        } else {
+            "${reqRes.getOrDefault("Uninstall triggered")} → Tap OK on screen to confirm"
+        }
+        return Result.success(note)
+    }
+
     // --- UI Tree Helpers ---
 
     private fun clickOrGestureNode(node: AccessibilityNodeInfo): Boolean {

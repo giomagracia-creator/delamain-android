@@ -13,9 +13,20 @@ object PolicyEngine {
         "1password", "bitwarden", "lastpass", "otp", "verification code", "2fa"
     )
 
+    private val protectedUninstallKeywords = listOf(
+        "delamain", "com.delamain.ops", "android.settings", "com.android.vending",
+        "com.google.android.gms", "systemui", "samsung.android.dialer"
+    )
+
     fun isPackageBlocked(packageName: String): Boolean {
         val lower = packageName.lowercase()
         return blockedKeywords.any { lower.contains(it) }
+    }
+
+    fun isUninstallProtected(appOrPackage: String): Boolean {
+        val lower = appOrPackage.lowercase()
+        return blockedKeywords.any { lower.contains(it) } ||
+            protectedUninstallKeywords.any { lower.contains(it) }
     }
 
     fun evaluate(action: ProposedAction): EvaluatedAction {
@@ -25,6 +36,14 @@ object PolicyEngine {
                 action = action,
                 tier = ActionTier.TIER_3_BLOCKED,
                 policyReason = "Blocked by Tier 3 policy: financial, payment, password, or 2FA operations require manual control."
+            )
+        }
+
+        if (action.type == ActionType.UNINSTALL_APP && isUninstallProtected(action.target)) {
+            return EvaluatedAction(
+                action = action,
+                tier = ActionTier.TIER_3_BLOCKED,
+                policyReason = "Blocked by Tier 3 policy: cannot uninstall Delamain or core system/security apps."
             )
         }
 
@@ -44,11 +63,13 @@ object PolicyEngine {
             ActionType.OPEN_APP,
             ActionType.TRIGGER_GROK_BOT,
             ActionType.DRIVE_GROK_APP,
+            ActionType.INSTALL_PLAY_APP,
+            ActionType.UNINSTALL_APP,
             ActionType.UI_TAP_TEXT,
             ActionType.UI_TYPE_TEXT -> EvaluatedAction(
                 action = action,
                 tier = ActionTier.TIER_2_CONFIRM,
-                policyReason = "External communication or live touch/keyboard app control requires explicit user approval."
+                policyReason = "External communication, Play Store install/uninstall, or live app control requires explicit user approval."
             )
 
             ActionType.UNKNOWN -> EvaluatedAction(

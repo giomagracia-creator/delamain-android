@@ -34,7 +34,7 @@ class DelamainOrchestrator(
         onActiveCoresChanged: (List<SubCore>) -> Unit
     ): OrchestratorResult = coroutineScope {
         val sharedContext = buildSharedContext(recentPhoneDigest)
-        val historyMessages = db.getRecentChatMessages(limit = 10).map { msg ->
+        val historyMessages = db.getRecentChatMessages(limit = 8).map { msg ->
             LlmMessage(
                 role = if (msg.role == "user") "user" else "assistant",
                 content = msg.content
@@ -51,13 +51,7 @@ class DelamainOrchestrator(
 
             OperationMode.AUTO_DELEGATE -> {
                 val preferred = routeToBestSubCore(userText)
-                val chosen = if (vault.hasAnyKeyFor(preferred) ||
-                    (preferred == SubCore.GROK_BOT && vault.grokBotWebhookUrl.isNotBlank())
-                ) {
-                    preferred
-                } else {
-                    vault.getConfiguredDirectCores().firstOrNull() ?: preferred
-                }
+                val chosen = resolveAvailableCore(preferred)
                 onActiveCoresChanged(listOf(chosen))
                 runSingleCore(
                     core = chosen,
@@ -67,9 +61,14 @@ class DelamainOrchestrator(
                 )
             }
 
-            OperationMode.DIRECT_CLAUDE -> {
-                onActiveCoresChanged(listOf(SubCore.CLAUDE))
-                runSingleCore(SubCore.CLAUDE, userText, sharedContext, historyMessages)
+            OperationMode.DIRECT_GEMINI -> {
+                onActiveCoresChanged(listOf(SubCore.GEMINI))
+                runSingleCore(SubCore.GEMINI, userText, sharedContext, historyMessages)
+            }
+
+            OperationMode.DIRECT_DEEPSEEK -> {
+                onActiveCoresChanged(listOf(SubCore.DEEPSEEK))
+                runSingleCore(SubCore.DEEPSEEK, userText, sharedContext, historyMessages)
             }
 
             OperationMode.DIRECT_GROK -> {
@@ -82,16 +81,27 @@ class DelamainOrchestrator(
                 runSingleCore(SubCore.GROK_BOT, userText, sharedContext, historyMessages)
             }
 
+            OperationMode.DIRECT_CLAUDE -> {
+                onActiveCoresChanged(listOf(SubCore.CLAUDE))
+                runSingleCore(SubCore.CLAUDE, userText, sharedContext, historyMessages)
+            }
+
             OperationMode.DIRECT_CHATGPT -> {
                 onActiveCoresChanged(listOf(SubCore.CHATGPT))
                 runSingleCore(SubCore.CHATGPT, userText, sharedContext, historyMessages)
             }
-
-            OperationMode.DIRECT_DEEPSEEK -> {
-                onActiveCoresChanged(listOf(SubCore.DEEPSEEK))
-                runSingleCore(SubCore.DEEPSEEK, userText, sharedContext, historyMessages)
-            }
         }
+    }
+
+    private fun resolveAvailableCore(preferred: SubCore): SubCore {
+        if (vault.hasAnyKeyFor(preferred) ||
+            (preferred == SubCore.GROK_BOT && vault.grokBotWebhookUrl.isNotBlank())
+        ) {
+            return preferred
+        }
+        val lead = vault.leadBrain
+        if (vault.hasAnyKeyFor(lead)) return lead
+        return vault.getConfiguredDirectCores().firstOrNull() ?: lead
     }
 
     private suspend fun runSingleCore(
@@ -156,7 +166,7 @@ class DelamainOrchestrator(
     ): OrchestratorResult = coroutineScope {
         val configured = vault.getConfiguredDirectCores()
         val councilCores = configured.ifEmpty {
-            listOf(SubCore.CLAUDE, SubCore.GROK, SubCore.CHATGPT, SubCore.DEEPSEEK)
+            listOf(SubCore.GEMINI, SubCore.DEEPSEEK, SubCore.GROK, SubCore.CLAUDE)
         }
         onActiveCoresChanged(councilCores)
 
@@ -169,7 +179,7 @@ class DelamainOrchestrator(
                         """
                         You are the ${core.displayName} sub-core advising Delamain (Head of Operations).
                         Your specialty: ${core.specialty}.
-                        Give a crisp, high-signal recommendation in 3-5 sentences. Do not include fluff.
+                        Give a crisp, high-signal recommendation in 3-4 sentences. Keep token usage tight.
                         Shared context:
                         $sharedContext
                         """.trimIndent()
@@ -180,7 +190,7 @@ class DelamainOrchestrator(
                     vault = vault,
                     core = core,
                     messages = messages,
-                    maxTokens = 450
+                    maxTokens = 380
                 )
                 val latency = System.currentTimeMillis() - start
                 SubCoreOpinion(
@@ -212,9 +222,8 @@ class DelamainOrchestrator(
             )
         }
 
-        val synthCore = listOf(SubCore.CLAUDE, SubCore.CHATGPT, SubCore.GROK, SubCore.DEEPSEEK)
-            .firstOrNull { vault.hasAnyKeyFor(it) } ?: validOpinions.first().core
-
+        // Synthesize with configured Lead Brain (defaults to Gemini)
+        val synthCore = resolveAvailableCore(vault.leadBrain)
         val synthesisInput = buildString {
             appendLine("User request: $userText")
             appendLine()
@@ -234,7 +243,7 @@ class DelamainOrchestrator(
             vault = vault,
             core = synthCore,
             messages = synthMessages,
-            maxTokens = 1000
+            maxTokens = 900
         )
 
         val finalRaw = synthesisRes.getOrElse {
@@ -250,27 +259,52 @@ class DelamainOrchestrator(
         )
     }
 
+    /**
+     * Routes to the optimal sub-core:
+     * - Explicit provider triggers go directly to Grok / Grok Bot / Claude / ChatGPT.
+     * - If DeepSeek Token Optimizer is ON, heavy summarization/analysis/coding/long prompts
+     *   offload to DeepSeek automatically to conserve tokens on the primary Lead Brain (Gemini).
+     * - General ops, phone actions, Play Store installs, and voice routing stay on the Lead Brain.
+     */
     private fun routeToBestSubCore(userText: String): SubCore {
         val lower = userText.lowercase()
-        return when {
-            lower.contains("grok bot") || lower.contains("grokbot") || lower.contains("grok app") -> SubCore.GROK_BOT
-            lower.contains("grok") || lower.contains("twitter") || lower.contains("x.com") ||
-                lower.contains("trending") || lower.contains("latest news") -> SubCore.GROK
-            lower.contains("deepseek") || lower.contains("math") || lower.contains("algorithm") ||
-                lower.contains("proof") || lower.contains("debug") -> SubCore.DEEPSEEK
-            lower.contains("chatgpt") || lower.contains("gpt") -> SubCore.CHATGPT
-            else -> SubCore.CLAUDE
+        val isPhoneCommand = listOf(
+            "text ", "sms", "call ", "dial ", "install ", "uninstall ", "remove app",
+            "play store", "open ", "switch account", "grok app"
+        ).any { lower.contains(it) }
+
+        if (isPhoneCommand) {
+            return vault.leadBrain
         }
+
+        if (lower.contains("grok bot") || lower.contains("grokbot")) return SubCore.GROK_BOT
+        if (lower.contains("grok") || lower.contains("twitter") || lower.contains("x.com") ||
+            lower.contains("trending") || lower.contains("latest news")
+        ) return SubCore.GROK
+        if (lower.contains("claude")) return SubCore.CLAUDE
+        if (lower.contains("chatgpt") || lower.contains("gpt")) return SubCore.CHATGPT
+        if (lower.contains("deepseek")) return SubCore.DEEPSEEK
+
+        val isHeavyTokenTask = userText.length > 260 || listOf(
+            "summarize", "digest", "analyze", "compare", "debug", "refactor",
+            "algorithm", "math", "proof", "draft a long", "extract", "compress", "breakdown"
+        ).any { lower.contains(it) }
+
+        if (vault.deepSeekTokenOptimizer && isHeavyTokenTask && vault.hasAnyKeyFor(SubCore.DEEPSEEK)) {
+            return SubCore.DEEPSEEK
+        }
+
+        return vault.leadBrain
     }
 
     private fun buildSharedContext(recentPhoneDigest: String): String {
-        val memories = db.getMemories(limit = 20)
-        val incoming = db.getRecentIncomingEvents(limit = 10)
+        val memories = db.getMemories(limit = 16)
+        val incoming = db.getRecentIncomingEvents(limit = 8)
         val accountsInfo = vault.grokAccountsCsv.ifBlank { "(none configured yet)" }
         return buildString {
-            appendLine("=== GROK APP CONFIG ===")
-            appendLine("Target Grok App Package: ${vault.grokAppPackage}")
-            appendLine("Saved Grok Signed-In Accounts: $accountsInfo")
+            appendLine("=== LEAD BRAIN & OPTIMIZER ===")
+            appendLine("Lead Brain: ${vault.leadBrain.displayName} | DeepSeek Token Optimizer: ${if (vault.deepSeekTokenOptimizer) "ON" else "OFF"}")
+            appendLine("Grok App Package: ${vault.grokAppPackage} | Signed-In Accounts: $accountsInfo")
             appendLine()
             appendLine("=== SHARED PERSISTENT MEMORY ===")
             if (memories.isEmpty()) {
@@ -295,7 +329,7 @@ class DelamainOrchestrator(
             if (recentPhoneDigest.isNotBlank()) {
                 appendLine()
                 appendLine("=== LIVE DEVICE SNAPSHOT ===")
-                appendLine(recentPhoneDigest)
+                appendLine(recentPhoneDigest.take(900))
             }
         }
     }
@@ -310,9 +344,9 @@ class DelamainOrchestrator(
         } else ""
 
         val councilLine = if (isCouncilSynthesis) {
-            "You are synthesizing reports from the user's configured AI sub-cores. Merge their best ideas, flag meaningful disagreements briefly, and deliver ONE clear executive recommendation."
+            "You are ${vault.leadBrain.displayName}, serving as Delamain's Lead Brain synthesizing reports from the user's configured sub-cores. Merge their best ideas, note meaningful disagreements briefly, and deliver ONE clear recommendation."
         } else {
-            "You are currently operating via the ${core.displayName} sub-core (${core.specialty})."
+            "You are currently operating via the ${core.displayName} sub-core (${core.specialty}). Be concise to optimize token usage."
         }
 
         return """
@@ -320,27 +354,29 @@ class DelamainOrchestrator(
             Style: Calm, composed, ultra-competent executive AI.
             $councilLine
             $personaExtra
-            You manage the user's direct AI sub-cores (Claude, Grok, Grok Bot, ChatGPT, DeepSeek) AND the S25 Ultra native bridge (SMS, RCS direct reply, phone calls, touch/keyboard Accessibility automation, and driving the Grok Bot app with signed-in account switching).
+            You manage the user's direct AI sub-cores (Gemini Lead Brain, DeepSeek Token Optimizer, Grok, Grok Bot, Claude, ChatGPT) AND the S25 Ultra native bridge (SMS, RCS direct reply, phone calls, Google Play Store app install/uninstall, and Accessibility touch/keyboard control including Grok app account switching).
             
             PHONE & APP AUTOMATION ACTION PROTOCOL:
-            When the user asks you to perform a phone action, switch Grok accounts, type/tap inside an app, or save memory, include one or more JSON blocks wrapped in [ACTION] and [/ACTION] at the end of your response.
+            When the user asks you to perform a phone action, install/uninstall an app via Google Play Store, switch Grok accounts, type/tap inside an app, or save memory, include one or more JSON blocks wrapped in [ACTION] and [/ACTION] at the end of your response.
             Valid action types:
             - "SAVE_MEMORY": target = category ("project"|"contact"|"preference"|"ops"), payload = concise fact.
             - "SEND_SMS": target = phone number or contact name, payload = exact SMS text.
             - "REPLY_NOTIFICATION": target = sender name, notificationKey = exact directReplyKey, payload = exact reply text.
             - "PLACE_CALL": target = phone number or contact name, payload = reason.
-            - "DRIVE_GROK_APP": target = "${vault.grokAppPackage}", accountLabel = optional signed-in account handle/name to switch to, payload = exact prompt to type and send inside the Grok app.
+            - "INSTALL_PLAY_APP": target = app name or Play Store package ID (e.g. "Spotify" or "com.spotify.music"), payload = reason.
+            - "UNINSTALL_APP": target = installed app name or package ID to uninstall, payload = reason.
+            - "DRIVE_GROK_APP": target = "${vault.grokAppPackage}", accountLabel = optional signed-in account handle/name, payload = exact prompt to type and send inside the Grok app.
             - "OPEN_APP": target = app name or package ("grok", "claude", "messages"), payload = optional text to type into the first input box.
             - "UI_TAP_TEXT": target = visible button/label text to tap on screen.
             - "UI_TYPE_TEXT": target = target field description, payload = exact text to type via Accessibility keyboard injection.
-            - "READ_SCREEN": target = "active_window", payload = "" (reads visible non-sensitive text on screen).
+            - "READ_SCREEN": target = "active_window", payload = "".
             - "TRIGGER_GROK_BOT": target = "grok_bot", payload = instruction for Grok Bot.
             
-            Example for Grok app with account switch:
-            I have queued the prompt for your Grok app under @work. Tap Approve to execute touch & keyboard control.
-            [ACTION]{"type":"DRIVE_GROK_APP","target":"${vault.grokAppPackage}","accountLabel":"@work","payload":"Summarize today's top AI market moves.","reason":"Run prompt in Grok app under @work account"}[/ACTION]
+            Example for Play Store install:
+            I have queued the Google Play Store install for Notion. Tap Approve to proceed.
+            [ACTION]{"type":"INSTALL_PLAY_APP","target":"Notion","payload":"User requested installation from Google Play Store","reason":"Install Notion"}[/ACTION]
             
-            NEVER fabricate phone numbers. NEVER touch banking, payments, passwords, or 2FA codes.
+            NEVER fabricate phone numbers. NEVER touch banking, payments, passwords, 2FA codes, or uninstall Delamain itself.
             
             $sharedContext
         """.trimIndent()

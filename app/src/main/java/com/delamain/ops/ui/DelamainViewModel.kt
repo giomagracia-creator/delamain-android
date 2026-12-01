@@ -103,8 +103,8 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         if (_uiState.value.messages.isEmpty()) {
             val welcome = ChatMessage(
                 role = "delamain",
-                content = "Good day. Delamain Operations Core v1.1 is online on your Galaxy S25 Ultra. Open Setup to paste your direct API keys (Claude, xAI/Grok, OpenAI, DeepSeek) and enable Accessibility for touch & keyboard control of your Grok app.",
-                activeCores = listOf(SubCore.CLAUDE)
+                content = "Good day. Delamain Operations Core v1.2 is online on your Galaxy S25 Ultra. Open Setup to paste your Google Gemini (Lead Brain) and DeepSeek (Token Optimizer) API keys—plus optional Grok, Claude, and ChatGPT keys—and enable Accessibility for Grok app & Play Store controls.",
+                activeCores = listOf(SubCore.GEMINI)
             )
             db.saveChatMessage(welcome)
             _uiState.update { it.copy(messages = listOf(welcome)) }
@@ -283,6 +283,22 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                             accountLabel = action.accountLabel,
                             prompt = action.payload
                         )
+                    }
+                }
+                ActionType.INSTALL_PLAY_APP -> {
+                    val svc = DelamainAccessibilityService.instance
+                    if (svc != null) {
+                        svc.installFromPlayStore(bridge, action.target)
+                    } else {
+                        bridge.openPlayStoreForApp(action.target)
+                    }
+                }
+                ActionType.UNINSTALL_APP -> {
+                    val svc = DelamainAccessibilityService.instance
+                    if (svc != null) {
+                        svc.uninstallAppWithAssist(bridge, action.target)
+                    } else {
+                        bridge.requestUninstallApp(action.target)
                     }
                 }
                 ActionType.UI_TAP_TEXT -> {

@@ -34,14 +34,10 @@ private data class OpenAiCompatResponse(
     val error: ApiError? = null
 ) {
     @Serializable
-    data class Choice(
-        val message: LlmMessage? = null
-    )
+    data class Choice(val message: LlmMessage? = null)
 
     @Serializable
-    data class ApiError(
-        val message: String = "Unknown API error"
-    )
+    data class ApiError(val message: String = "Unknown API error")
 }
 
 @Serializable
@@ -58,15 +54,44 @@ private data class AnthropicResponse(
     val error: AnthropicError? = null
 ) {
     @Serializable
-    data class ContentBlock(
-        val type: String = "",
-        val text: String = ""
-    )
+    data class ContentBlock(val type: String = "", val text: String = "")
 
     @Serializable
-    data class AnthropicError(
-        val message: String = "Unknown Anthropic error"
-    )
+    data class AnthropicError(val message: String = "Unknown Anthropic error")
+}
+
+@Serializable
+private data class GeminiPart(val text: String)
+
+@Serializable
+private data class GeminiContent(
+    val role: String? = null,
+    val parts: List<GeminiPart> = emptyList()
+)
+
+@Serializable
+private data class GeminiGenerationConfig(
+    val temperature: Double = 0.5,
+    val maxOutputTokens: Int = 1200
+)
+
+@Serializable
+private data class GeminiRequest(
+    val systemInstruction: GeminiContent? = null,
+    val contents: List<GeminiContent>,
+    val generationConfig: GeminiGenerationConfig = GeminiGenerationConfig()
+)
+
+@Serializable
+private data class GeminiResponse(
+    val candidates: List<Candidate> = emptyList(),
+    val error: GeminiError? = null
+) {
+    @Serializable
+    data class Candidate(val content: GeminiContent? = null)
+
+    @Serializable
+    data class GeminiError(val message: String = "Unknown Gemini API error")
 }
 
 @Serializable
@@ -77,9 +102,9 @@ private data class WebhookPayload(
 )
 
 /**
- * Multi-provider direct HTTP client supporting native Anthropic, xAI (Grok),
- * OpenAI (ChatGPT), and DeepSeek endpoints with zero middleman fees, plus
- * optional OpenRouter fallback if a provider key is left blank.
+ * Multi-provider direct HTTP client supporting native Google Gemini, DeepSeek,
+ * xAI (Grok), Anthropic (Claude), and OpenAI (ChatGPT) endpoints with zero
+ * middleman fees, plus optional OpenRouter fallback.
  */
 class OpenRouterClient {
 
@@ -106,10 +131,19 @@ class OpenRouterClient {
 
         if (directKey.isNotBlank()) {
             return when (core) {
-                SubCore.CLAUDE -> callAnthropicDirect(
+                SubCore.GEMINI -> callGeminiDirect(
                     apiKey = directKey,
-                    modelId = modelId.removePrefix("anthropic/"),
+                    modelId = modelId.removePrefix("google/"),
                     messages = messages,
+                    temperature = temperature,
+                    maxTokens = maxTokens
+                )
+                SubCore.DEEPSEEK -> callOpenAiCompatible(
+                    url = "https://api.deepseek.com/v1/chat/completions",
+                    apiKey = directKey,
+                    modelId = modelId.removePrefix("deepseek/"),
+                    messages = messages,
+                    temperature = temperature,
                     maxTokens = maxTokens
                 )
                 SubCore.GROK, SubCore.GROK_BOT -> callOpenAiCompatible(
@@ -120,18 +154,16 @@ class OpenRouterClient {
                     temperature = temperature,
                     maxTokens = maxTokens
                 )
+                SubCore.CLAUDE -> callAnthropicDirect(
+                    apiKey = directKey,
+                    modelId = modelId.removePrefix("anthropic/"),
+                    messages = messages,
+                    maxTokens = maxTokens
+                )
                 SubCore.CHATGPT -> callOpenAiCompatible(
                     url = "https://api.openai.com/v1/chat/completions",
                     apiKey = directKey,
                     modelId = modelId.removePrefix("openai/"),
-                    messages = messages,
-                    temperature = temperature,
-                    maxTokens = maxTokens
-                )
-                SubCore.DEEPSEEK -> callOpenAiCompatible(
-                    url = "https://api.deepseek.com/v1/chat/completions",
-                    apiKey = directKey,
-                    modelId = modelId.removePrefix("deepseek/"),
                     messages = messages,
                     temperature = temperature,
                     maxTokens = maxTokens
@@ -159,6 +191,68 @@ class OpenRouterClient {
         return Result.failure(
             IllegalStateException("No API key configured for ${core.displayName}. Open Setup to add your direct key.")
         )
+    }
+
+    private suspend fun callGeminiDirect(
+        apiKey: String,
+        modelId: String,
+        messages: List<LlmMessage>,
+        temperature: Double,
+        maxTokens: Int
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val systemText = messages
+                .filter { it.role == "system" }
+                .joinToString("\n\n") { it.content }
+
+            val contents = messages
+                .filter { it.role != "system" }
+                .map { msg ->
+                    GeminiContent(
+                        role = if (msg.role == "user") "user" else "model",
+                        parts = listOf(GeminiPart(msg.content))
+                    )
+                }
+                .ifEmpty { listOf(GeminiContent(role = "user", parts = listOf(GeminiPart("Hello")))) }
+
+            val payload = GeminiRequest(
+                systemInstruction = systemText.takeIf { it.isNotBlank() }?.let {
+                    GeminiContent(parts = listOf(GeminiPart(it)))
+                },
+                contents = contents,
+                generationConfig = GeminiGenerationConfig(
+                    temperature = temperature,
+                    maxOutputTokens = maxTokens
+                )
+            )
+
+            val cleanModel = modelId.trim().removePrefix("models/")
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent"
+
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("x-goog-api-key", apiKey)
+                .addHeader("Content-Type", "application/json")
+                .post(json.encodeToString(payload).toRequestBody("application/json".toMediaType()))
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val parsedErr = runCatching {
+                        json.decodeFromString<GeminiResponse>(raw).error?.message
+                    }.getOrNull()
+                    error("Gemini HTTP ${response.code}: ${parsedErr ?: raw.take(240)}")
+                }
+                val parsed = json.decodeFromString<GeminiResponse>(raw)
+                parsed.error?.let { error(it.message) }
+                parsed.candidates.firstOrNull()?.content?.parts
+                    ?.joinToString("\n") { it.text }
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: error("Empty response returned by Gemini ($cleanModel)")
+            }
+        }
     }
 
     private suspend fun callAnthropicDirect(

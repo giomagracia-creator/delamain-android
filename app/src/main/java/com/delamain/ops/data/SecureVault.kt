@@ -24,21 +24,25 @@ class SecureVault(context: Context) {
 
     // --- Direct Provider API Keys (Zero Middleman) ---
 
-    var anthropicApiKey: String
-        get() = prefs.getString(KEY_ANTHROPIC, "").orEmpty()
-        set(value) = prefs.edit().putString(KEY_ANTHROPIC, value.trim()).apply()
+    var geminiApiKey: String
+        get() = prefs.getString(KEY_GEMINI, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_GEMINI, value.trim()).apply()
+
+    var deepSeekApiKey: String
+        get() = prefs.getString(KEY_DEEPSEEK, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_DEEPSEEK, value.trim()).apply()
 
     var xaiApiKey: String
         get() = prefs.getString(KEY_XAI, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_XAI, value.trim()).apply()
 
+    var anthropicApiKey: String
+        get() = prefs.getString(KEY_ANTHROPIC, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_ANTHROPIC, value.trim()).apply()
+
     var openAiApiKey: String
         get() = prefs.getString(KEY_OPENAI, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_OPENAI, value.trim()).apply()
-
-    var deepSeekApiKey: String
-        get() = prefs.getString(KEY_DEEPSEEK, "").orEmpty()
-        set(value) = prefs.edit().putString(KEY_DEEPSEEK, value.trim()).apply()
 
     // --- Optional OpenRouter Fallback Key ---
 
@@ -46,16 +50,25 @@ class SecureVault(context: Context) {
         get() = prefs.getString(KEY_OPENROUTER, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_OPENROUTER, value.trim()).apply()
 
+    // --- Lead Brain & DeepSeek Token Optimization ---
+
+    var leadBrain: SubCore
+        get() {
+            val raw = prefs.getString(KEY_LEAD_BRAIN, SubCore.GEMINI.name)
+            return runCatching { SubCore.valueOf(raw ?: "") }.getOrDefault(SubCore.GEMINI)
+        }
+        set(value) = prefs.edit().putString(KEY_LEAD_BRAIN, value.name).apply()
+
+    var deepSeekTokenOptimizer: Boolean
+        get() = prefs.getBoolean(KEY_DEEPSEEK_OPTIMIZER, true)
+        set(value) = prefs.edit().putBoolean(KEY_DEEPSEEK_OPTIMIZER, value).apply()
+
     // --- Grok Bot App & Account Switcher Config ---
 
     var grokAppPackage: String
         get() = prefs.getString(KEY_GROK_APP_PACKAGE, "ai.x.grok").orEmpty().ifBlank { "ai.x.grok" }
         set(value) = prefs.edit().putString(KEY_GROK_APP_PACKAGE, value.trim()).apply()
 
-    /**
-     * Comma-separated labels of signed-in accounts inside the Grok/X app
-     * (e.g. "@personal, @work" or display names) so Delamain knows which account to tap.
-     */
     var grokAccountsCsv: String
         get() = prefs.getString(KEY_GROK_ACCOUNTS, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_GROK_ACCOUNTS, value.trim()).apply()
@@ -83,10 +96,11 @@ class SecureVault(context: Context) {
         set(value) = prefs.edit().putString(KEY_DEFAULT_MODE, value.name).apply()
 
     fun getDirectKeyFor(core: SubCore): String = when (core) {
-        SubCore.CLAUDE -> anthropicApiKey
-        SubCore.GROK, SubCore.GROK_BOT -> xaiApiKey
-        SubCore.CHATGPT -> openAiApiKey
+        SubCore.GEMINI -> geminiApiKey
         SubCore.DEEPSEEK -> deepSeekApiKey
+        SubCore.GROK, SubCore.GROK_BOT -> xaiApiKey
+        SubCore.CLAUDE -> anthropicApiKey
+        SubCore.CHATGPT -> openAiApiKey
     }
 
     fun hasAnyKeyFor(core: SubCore): Boolean {
@@ -94,8 +108,13 @@ class SecureVault(context: Context) {
     }
 
     fun getConfiguredDirectCores(): List<SubCore> {
-        return listOf(SubCore.CLAUDE, SubCore.GROK, SubCore.CHATGPT, SubCore.DEEPSEEK)
-            .filter { hasAnyKeyFor(it) }
+        return listOf(
+            SubCore.GEMINI,
+            SubCore.DEEPSEEK,
+            SubCore.GROK,
+            SubCore.CLAUDE,
+            SubCore.CHATGPT
+        ).filter { hasAnyKeyFor(it) }
     }
 
     fun getModelId(core: SubCore): String {
@@ -109,11 +128,14 @@ class SecureVault(context: Context) {
     }
 
     companion object {
-        private const val KEY_ANTHROPIC = "direct_anthropic_key"
-        private const val KEY_XAI = "direct_xai_key"
-        private const val KEY_OPENAI = "direct_openai_key"
+        private const val KEY_GEMINI = "direct_gemini_key"
         private const val KEY_DEEPSEEK = "direct_deepseek_key"
+        private const val KEY_XAI = "direct_xai_key"
+        private const val KEY_ANTHROPIC = "direct_anthropic_key"
+        private const val KEY_OPENAI = "direct_openai_key"
         private const val KEY_OPENROUTER = "openrouter_api_key"
+        private const val KEY_LEAD_BRAIN = "lead_brain_core"
+        private const val KEY_DEEPSEEK_OPTIMIZER = "deepseek_token_optimizer"
         private const val KEY_GROK_APP_PACKAGE = "grok_app_package"
         private const val KEY_GROK_ACCOUNTS = "grok_accounts_csv"
         private const val KEY_GROK_BOT_WEBHOOK = "grok_bot_webhook_url"
