@@ -6,37 +6,43 @@ enum class SubCore(
     val displayName: String,
     val shortCode: String,
     val specialty: String,
-    val defaultModelId: String
+    val directModelId: String,
+    val openRouterModelId: String
 ) {
     CLAUDE(
         displayName = "Claude",
         shortCode = "CLD",
         specialty = "Strategy, planning, writing, coding & nuanced synthesis",
-        defaultModelId = "anthropic/claude-sonnet-4"
+        directModelId = "claude-sonnet-4-20250514",
+        openRouterModelId = "anthropic/claude-sonnet-4"
     ),
     GROK(
         displayName = "Grok",
         shortCode = "GRK",
         specialty = "Real-time news, X context, fast direct analysis",
-        defaultModelId = "x-ai/grok-3"
+        directModelId = "grok-3",
+        openRouterModelId = "x-ai/grok-3"
     ),
     GROK_BOT(
         displayName = "Grok Bot",
         shortCode = "GBOT",
-        specialty = "Custom Grok bot persona, webhook, or on-device app bridge",
-        defaultModelId = "x-ai/grok-3-mini"
+        specialty = "Custom Grok bot persona, webhook, or on-device Grok app automation",
+        directModelId = "grok-3-mini",
+        openRouterModelId = "x-ai/grok-3-mini"
     ),
     CHATGPT(
         displayName = "ChatGPT",
         shortCode = "GPT",
         specialty = "General operations, structured drafts & multimodal ops",
-        defaultModelId = "openai/gpt-4o"
+        directModelId = "gpt-4o",
+        openRouterModelId = "openai/gpt-4o"
     ),
     DEEPSEEK(
         displayName = "DeepSeek",
         shortCode = "DSK",
         specialty = "Deep technical reasoning, math & cost-efficient analysis",
-        defaultModelId = "deepseek/deepseek-r1"
+        directModelId = "deepseek-reasoner",
+        openRouterModelId = "deepseek/deepseek-r1"
     )
 }
 
@@ -74,6 +80,10 @@ enum class ActionType {
     PLACE_CALL,
     OPEN_APP,
     TRIGGER_GROK_BOT,
+    DRIVE_GROK_APP,
+    UI_TAP_TEXT,
+    UI_TYPE_TEXT,
+    READ_SCREEN,
     UNKNOWN
 }
 
@@ -83,6 +93,7 @@ data class ProposedAction(
     val type: ActionType = ActionType.UNKNOWN,
     val target: String = "",
     val payload: String = "",
+    val accountLabel: String = "",
     val reason: String = "",
     val notificationKey: String? = null
 )
@@ -102,7 +113,7 @@ data class SubCoreOpinion(
 
 data class ChatMessage(
     val id: Long = 0L,
-    val role: String, // "user", "delamain", "system"
+    val role: String,
     val content: String,
     val activeCores: List<SubCore> = emptyList(),
     val councilOpinions: List<SubCoreOpinion> = emptyList(),
@@ -111,7 +122,7 @@ data class ChatMessage(
 
 data class MemoryNote(
     val id: Long = 0L,
-    val category: String, // "project", "contact", "preference", "ops"
+    val category: String,
     val content: String,
     val updatedAt: Long = System.currentTimeMillis()
 )
@@ -131,7 +142,7 @@ data class AuditEntry(
     val actionType: String,
     val tier: String,
     val target: String,
-    val status: String, // "EXECUTED", "APPROVED", "DENIED", "BLOCKED", "FAILED"
+    val status: String,
     val detail: String,
     val timestamp: Long = System.currentTimeMillis()
 )

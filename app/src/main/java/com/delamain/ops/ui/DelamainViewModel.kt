@@ -103,7 +103,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         if (_uiState.value.messages.isEmpty()) {
             val welcome = ChatMessage(
                 role = "delamain",
-                content = "Good day. Delamain Operations Core is online on your Galaxy S25 Ultra. Add your OpenRouter key in Settings to unify Claude, Grok, Grok Bot, ChatGPT, and DeepSeek—then speak or type your orders.",
+                content = "Good day. Delamain Operations Core v1.1 is online on your Galaxy S25 Ultra. Open Setup to paste your direct API keys (Claude, xAI/Grok, OpenAI, DeepSeek) and enable Accessibility for touch & keyboard control of your Grok app.",
                 activeCores = listOf(SubCore.CLAUDE)
             )
             db.saveChatMessage(welcome)
@@ -170,9 +170,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             for (proposed in result.proposedActions) {
                 val evaluated = PolicyEngine.evaluate(proposed)
                 when (evaluated.tier) {
-                    ActionTier.TIER_1_AUTO -> {
-                        executeTier1Action(evaluated)
-                    }
+                    ActionTier.TIER_1_AUTO -> executeTier1Action(evaluated)
                     ActionTier.TIER_2_CONFIRM -> {
                         if (queuedApproval == null) {
                             queuedApproval = evaluated
@@ -225,6 +223,17 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
             }
+            ActionType.READ_SCREEN -> {
+                val screenText = DelamainAccessibilityService.instance?.captureVisibleText()
+                    ?: "Accessibility service not active."
+                db.recordAudit(
+                    actionType = action.type.name,
+                    tier = ActionTier.TIER_1_AUTO,
+                    target = DelamainAccessibilityService.latestScreenPackage,
+                    status = "EXECUTED",
+                    detail = screenText.take(200)
+                )
+            }
             else -> {
                 db.recordAudit(
                     actionType = action.type.name,
@@ -261,12 +270,50 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                     }
                     openRes
                 }
-                ActionType.TRIGGER_GROK_BOT -> {
-                    if (vault.grokBotWebhookUrl.isNotBlank()) {
-                        sendUserPrompt("Ask Grok Bot: ${action.payload}")
-                        Result.success("Dispatched to Grok Bot sub-core.")
+                ActionType.DRIVE_GROK_APP -> {
+                    val svc = DelamainAccessibilityService.instance
+                    if (svc == null) {
+                        Result.failure(
+                            IllegalStateException("Accessibility Service is inactive. Enable it in Setup → step 3 for touch & keyboard control.")
+                        )
                     } else {
-                        bridge.openApp("grok")
+                        val pkg = action.target.ifBlank { vault.grokAppPackage }
+                        svc.driveGrokApp(
+                            targetPackage = pkg,
+                            accountLabel = action.accountLabel,
+                            prompt = action.payload
+                        )
+                    }
+                }
+                ActionType.UI_TAP_TEXT -> {
+                    val svc = DelamainAccessibilityService.instance
+                    if (svc == null) {
+                        Result.failure(IllegalStateException("Accessibility Service is inactive."))
+                    } else if (svc.tapNodeByTextOrDesc(listOf(action.target))) {
+                        Result.success("Tapped '${action.target}' on screen.")
+                    } else {
+                        Result.failure(IllegalStateException("Could not find visible button '${action.target}' on screen."))
+                    }
+                }
+                ActionType.UI_TYPE_TEXT -> {
+                    val svc = DelamainAccessibilityService.instance
+                    if (svc == null) {
+                        Result.failure(IllegalStateException("Accessibility Service is inactive."))
+                    } else if (svc.tryPasteIntoFirstInput(action.payload)) {
+                        Result.success("Typed text into active input field.")
+                    } else {
+                        Result.failure(IllegalStateException("No editable input field found on screen."))
+                    }
+                }
+                ActionType.TRIGGER_GROK_BOT -> {
+                    val svc = DelamainAccessibilityService.instance
+                    when {
+                        vault.grokBotWebhookUrl.isNotBlank() -> {
+                            sendUserPrompt("Ask Grok Bot: ${action.payload}")
+                            Result.success("Dispatched to Grok Bot webhook.")
+                        }
+                        svc != null -> svc.driveGrokApp(vault.grokAppPackage, action.accountLabel, action.payload)
+                        else -> bridge.openApp(vault.grokAppPackage)
                     }
                 }
                 else -> Result.failure(IllegalArgumentException("Unsupported action ${action.type}"))

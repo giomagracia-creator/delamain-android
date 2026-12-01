@@ -1,5 +1,7 @@
 package com.delamain.ops.ai
 
+import com.delamain.ops.data.SecureVault
+import com.delamain.ops.data.SubCore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -19,7 +21,7 @@ data class LlmMessage(
 )
 
 @Serializable
-private data class OpenRouterRequest(
+private data class OpenAiCompatRequest(
     val model: String,
     val messages: List<LlmMessage>,
     val temperature: Double = 0.5,
@@ -27,7 +29,7 @@ private data class OpenRouterRequest(
 )
 
 @Serializable
-private data class OpenRouterResponse(
+private data class OpenAiCompatResponse(
     val choices: List<Choice> = emptyList(),
     val error: ApiError? = null
 ) {
@@ -38,7 +40,32 @@ private data class OpenRouterResponse(
 
     @Serializable
     data class ApiError(
-        val message: String = "Unknown OpenRouter API error"
+        val message: String = "Unknown API error"
+    )
+}
+
+@Serializable
+private data class AnthropicRequest(
+    val model: String,
+    val max_tokens: Int = 1200,
+    val system: String = "",
+    val messages: List<LlmMessage>
+)
+
+@Serializable
+private data class AnthropicResponse(
+    val content: List<ContentBlock> = emptyList(),
+    val error: AnthropicError? = null
+) {
+    @Serializable
+    data class ContentBlock(
+        val type: String = "",
+        val text: String = ""
+    )
+
+    @Serializable
+    data class AnthropicError(
+        val message: String = "Unknown Anthropic error"
     )
 }
 
@@ -49,6 +76,11 @@ private data class WebhookPayload(
     val context: String
 )
 
+/**
+ * Multi-provider direct HTTP client supporting native Anthropic, xAI (Grok),
+ * OpenAI (ChatGPT), and DeepSeek endpoints with zero middleman fees, plus
+ * optional OpenRouter fallback if a provider key is left blank.
+ */
 class OpenRouterClient {
 
     private val json = Json {
@@ -62,45 +94,160 @@ class OpenRouterClient {
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    suspend fun chatCompletion(
-        apiKey: String,
-        modelId: String,
+    suspend fun callSubCore(
+        vault: SecureVault,
+        core: SubCore,
         messages: List<LlmMessage>,
         temperature: Double = 0.5,
         maxTokens: Int = 1200
-    ): Result<String> = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank()) {
-            return@withContext Result.failure(
-                IllegalStateException("OpenRouter API key is not configured. Open Settings to add your key.")
+    ): Result<String> {
+        val directKey = vault.getDirectKeyFor(core)
+        val modelId = vault.getModelId(core)
+
+        if (directKey.isNotBlank()) {
+            return when (core) {
+                SubCore.CLAUDE -> callAnthropicDirect(
+                    apiKey = directKey,
+                    modelId = modelId.removePrefix("anthropic/"),
+                    messages = messages,
+                    maxTokens = maxTokens
+                )
+                SubCore.GROK, SubCore.GROK_BOT -> callOpenAiCompatible(
+                    url = "https://api.x.ai/v1/chat/completions",
+                    apiKey = directKey,
+                    modelId = modelId.removePrefix("x-ai/"),
+                    messages = messages,
+                    temperature = temperature,
+                    maxTokens = maxTokens
+                )
+                SubCore.CHATGPT -> callOpenAiCompatible(
+                    url = "https://api.openai.com/v1/chat/completions",
+                    apiKey = directKey,
+                    modelId = modelId.removePrefix("openai/"),
+                    messages = messages,
+                    temperature = temperature,
+                    maxTokens = maxTokens
+                )
+                SubCore.DEEPSEEK -> callOpenAiCompatible(
+                    url = "https://api.deepseek.com/v1/chat/completions",
+                    apiKey = directKey,
+                    modelId = modelId.removePrefix("deepseek/"),
+                    messages = messages,
+                    temperature = temperature,
+                    maxTokens = maxTokens
+                )
+            }
+        }
+
+        val fallbackKey = vault.openRouterApiKey
+        if (fallbackKey.isNotBlank()) {
+            val openRouterModel = if (modelId.contains("/")) modelId else core.openRouterModelId
+            return callOpenAiCompatible(
+                url = "https://openrouter.ai/api/v1/chat/completions",
+                apiKey = fallbackKey,
+                modelId = openRouterModel,
+                messages = messages,
+                temperature = temperature,
+                maxTokens = maxTokens,
+                extraHeaders = mapOf(
+                    "HTTP-Referer" to "https://delamain-ops-portal.vercel.app",
+                    "X-Title" to "Delamain Head of Operations"
+                )
             )
         }
 
+        return Result.failure(
+            IllegalStateException("No API key configured for ${core.displayName}. Open Setup to add your direct key.")
+        )
+    }
+
+    private suspend fun callAnthropicDirect(
+        apiKey: String,
+        modelId: String,
+        messages: List<LlmMessage>,
+        maxTokens: Int
+    ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val payload = OpenRouterRequest(
+            val systemPrompt = messages
+                .filter { it.role == "system" }
+                .joinToString("\n\n") { it.content }
+
+            val nonSystem = messages
+                .filter { it.role != "system" }
+                .map { msg ->
+                    LlmMessage(
+                        role = if (msg.role == "user") "user" else "assistant",
+                        content = msg.content
+                    )
+                }
+
+            val payload = AnthropicRequest(
                 model = modelId,
-                messages = messages,
-                temperature = temperature,
-                max_tokens = maxTokens
+                max_tokens = maxTokens,
+                system = systemPrompt,
+                messages = nonSystem.ifEmpty { listOf(LlmMessage("user", "Hello")) }
             )
-            val bodyString = json.encodeToString(payload)
+
             val request = Request.Builder()
-                .url("https://openrouter.ai/api/v1/chat/completions")
-                .addHeader("Authorization", "Bearer $apiKey")
+                .url("https://api.anthropic.com/v1/messages")
+                .addHeader("x-api-key", apiKey)
+                .addHeader("anthropic-version", "2023-06-01")
                 .addHeader("Content-Type", "application/json")
-                .addHeader("HTTP-Referer", "https://delamain-ops.local")
-                .addHeader("X-Title", "Delamain Head of Operations")
-                .post(bodyString.toRequestBody("application/json".toMediaType()))
+                .post(json.encodeToString(payload).toRequestBody("application/json".toMediaType()))
                 .build()
 
             httpClient.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     val parsedErr = runCatching {
-                        json.decodeFromString<OpenRouterResponse>(raw).error?.message
+                        json.decodeFromString<AnthropicResponse>(raw).error?.message
+                    }.getOrNull()
+                    error("Anthropic HTTP ${response.code}: ${parsedErr ?: raw.take(240)}")
+                }
+                val parsed = json.decodeFromString<AnthropicResponse>(raw)
+                parsed.error?.let { error(it.message) }
+                parsed.content
+                    .filter { it.type == "text" || it.text.isNotBlank() }
+                    .joinToString("\n") { it.text }
+                    .trim()
+                    .ifBlank { error("Empty response returned by Claude ($modelId)") }
+            }
+        }
+    }
+
+    private suspend fun callOpenAiCompatible(
+        url: String,
+        apiKey: String,
+        modelId: String,
+        messages: List<LlmMessage>,
+        temperature: Double,
+        maxTokens: Int,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = OpenAiCompatRequest(
+                model = modelId,
+                messages = messages,
+                temperature = temperature,
+                max_tokens = maxTokens
+            )
+            val builder = Request.Builder()
+                .url(url)
+                .addHeader("Authorization", "Bearer $apiKey")
+                .addHeader("Content-Type", "application/json")
+                .post(json.encodeToString(payload).toRequestBody("application/json".toMediaType()))
+
+            extraHeaders.forEach { (k, v) -> builder.addHeader(k, v) }
+
+            httpClient.newCall(builder.build()).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val parsedErr = runCatching {
+                        json.decodeFromString<OpenAiCompatResponse>(raw).error?.message
                     }.getOrNull()
                     error("HTTP ${response.code}: ${parsedErr ?: raw.take(240)}")
                 }
-                val parsed = json.decodeFromString<OpenRouterResponse>(raw)
+                val parsed = json.decodeFromString<OpenAiCompatResponse>(raw)
                 parsed.error?.let { error(it.message) }
                 parsed.choices.firstOrNull()?.message?.content?.trim()
                     ?: error("Empty response returned by $modelId")

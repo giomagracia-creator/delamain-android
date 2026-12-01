@@ -1,9 +1,17 @@
 package com.delamain.ops.bridge
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Path
+import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.delay
 
 class DelamainAccessibilityService : AccessibilityService() {
 
@@ -22,9 +30,7 @@ class DelamainAccessibilityService : AccessibilityService() {
         latestScreenPackage = pkg
     }
 
-    override fun onInterrupt() {
-        // No-op
-    }
+    override fun onInterrupt() = Unit
 
     override fun onDestroy() {
         super.onDestroy()
@@ -33,7 +39,68 @@ class DelamainAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun captureVisibleText(maxChars: Int = 1800): String {
+    // --- Real Touch & Gesture Control ---
+
+    fun tapCoordinates(x: Float, y: Float): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 65L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchGesture(gesture, null, null)
+    }
+
+    fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 320L): Boolean {
+        val path = Path().apply {
+            moveTo(x1, y1)
+            lineTo(x2, y2)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchGesture(gesture, null, null)
+    }
+
+    fun tapNodeByTextOrDesc(candidates: List<String>): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val pkg = root.packageName?.toString().orEmpty()
+        if (PolicyEngine.isPackageBlocked(pkg)) return false
+
+        val normalized = candidates.map { it.trim().lowercase() }.filter { it.isNotBlank() }
+        if (normalized.isEmpty()) return false
+
+        val match = findMatchingNode(root, normalized) ?: return false
+        return clickOrGestureNode(match)
+    }
+
+    // --- Keyboard / Text Injection ---
+
+    fun tryPasteIntoFirstInput(textToInsert: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val pkg = root.packageName?.toString().orEmpty()
+        if (PolicyEngine.isPackageBlocked(pkg)) return false
+
+        val editable = findFirstEditable(root) ?: return false
+        editable.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        editable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, textToInsert)
+        }
+        if (editable.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+            return true
+        }
+
+        // Clipboard paste fallback for custom Compose/WebView inputs
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("delamain_input", textToInsert))
+        return editable.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+    }
+
+    fun tapSendButton(): Boolean {
+        return tapNodeByTextOrDesc(
+            listOf("send", "submit", "ask", "post", "arrow up", "send message")
+        )
+    }
+
+    fun captureVisibleText(maxChars: Int = 2200): String {
         val root = rootInActiveWindow ?: return ""
         val pkg = root.packageName?.toString().orEmpty()
         if (PolicyEngine.isPackageBlocked(pkg)) {
@@ -45,16 +112,126 @@ class DelamainAccessibilityService : AccessibilityService() {
         return latestScreenSummary
     }
 
-    fun tryPasteIntoFirstInput(textToInsert: String): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val pkg = root.packageName?.toString().orEmpty()
-        if (PolicyEngine.isPackageBlocked(pkg)) return false
-
-        val editable = findFirstEditable(root) ?: return false
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, textToInsert)
+    /**
+     * Multi-step on-device Grok app automation:
+     * 1. Opens the target Grok/X package.
+     * 2. Optionally switches between already signed-in accounts by matching visible account label.
+     * 3. Injects the prompt into the input box via Accessibility keyboard/clipboard and taps Send.
+     * 4. Captures visible screen output back to Delamain.
+     */
+    suspend fun driveGrokApp(
+        targetPackage: String,
+        accountLabel: String,
+        prompt: String
+    ): Result<String> {
+        if (PolicyEngine.isPackageBlocked(targetPackage)) {
+            return Result.failure(SecurityException("Package $targetPackage is blocked by Tier 3 safety policy."))
         }
-        return editable.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+
+        val launchIntent = packageManager.getLaunchIntentForPackage(targetPackage)
+            ?: return Result.failure(
+                IllegalStateException("Grok app ($targetPackage) not found. Update package name in Delamain Setup.")
+            )
+
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivity(launchIntent)
+        delay(1600L)
+
+        val stepsLog = mutableListOf("Opened $targetPackage")
+
+        // Optional signed-in account switching
+        if (accountLabel.isNotBlank()) {
+            val openedSwitcher = tapNodeByTextOrDesc(
+                listOf("account", "profile", "switch", "menu", "navigation drawer", "settings")
+            )
+            if (openedSwitcher) {
+                delay(900L)
+                // If an explicit "Switch account" / "Accounts" sub-button appears, tap it first
+                tapNodeByTextOrDesc(listOf("switch account", "accounts", "more accounts"))
+                delay(700L)
+
+                val switched = tapNodeByTextOrDesc(listOf(accountLabel))
+                if (switched) {
+                    stepsLog.add("Switched to signed-in account '$accountLabel'")
+                    delay(1400L)
+                } else {
+                    stepsLog.add("Could not locate '$accountLabel' in account menu; continuing on active account")
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    delay(600L)
+                }
+            } else {
+                stepsLog.add("Account menu button not matched automatically; continuing on active account")
+            }
+        }
+
+        // Type & Send prompt
+        if (prompt.isNotBlank()) {
+            // Focus prompt field if there is an "Ask anything" / "Ask Grok" trigger first
+            tapNodeByTextOrDesc(listOf("ask anything", "ask grok", "message grok", "type a message"))
+            delay(500L)
+
+            val typed = tryPasteIntoFirstInput(prompt)
+            if (typed) {
+                stepsLog.add("Typed prompt into Grok input")
+                delay(550L)
+                val sent = tapSendButton()
+                if (sent) {
+                    stepsLog.add("Tapped Send")
+                    delay(2800L)
+                } else {
+                    stepsLog.add("Prompt typed—tap Send manually if Grok used a custom icon")
+                }
+            } else {
+                stepsLog.add("Could not focus editable prompt field—ensure Grok chat screen is open")
+            }
+        }
+
+        val screenDigest = captureVisibleText(maxChars = 900)
+        val summary = buildString {
+            appendLine(stepsLog.joinToString(" → "))
+            if (screenDigest.isNotBlank()) {
+                appendLine()
+                appendLine("Visible Grok screen:")
+                append(screenDigest.take(500))
+            }
+        }
+        return Result.success(summary.trim())
+    }
+
+    // --- UI Tree Helpers ---
+
+    private fun clickOrGestureNode(node: AccessibilityNodeInfo): Boolean {
+        var current: AccessibilityNodeInfo? = node
+        while (current != null) {
+            if (current.isClickable && current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true
+            }
+            current = current.parent
+        }
+        val bounds = Rect()
+        node.getBoundsInScreen(bounds)
+        return if (!bounds.isEmpty) {
+            tapCoordinates(bounds.exactCenterX(), bounds.exactCenterY())
+        } else {
+            false
+        }
+    }
+
+    private fun findMatchingNode(
+        node: AccessibilityNodeInfo?,
+        candidates: List<String>
+    ): AccessibilityNodeInfo? {
+        if (node == null || !node.isVisibleToUser) return null
+        val text = node.text?.toString()?.lowercase().orEmpty()
+        val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+        if (candidates.any { needle -> text.contains(needle) || desc.contains(needle) }) {
+            return node
+        }
+        for (i in 0 until node.childCount) {
+            val found = findMatchingNode(node.getChild(i), candidates)
+            if (found != null) return found
+        }
+        return null
     }
 
     private fun collectText(node: AccessibilityNodeInfo?, out: StringBuilder, maxChars: Int) {
@@ -71,7 +248,10 @@ class DelamainAccessibilityService : AccessibilityService() {
 
     private fun findFirstEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
         if (node == null) return null
-        if (node.isEditable && node.isVisibleToUser) return node
+        val className = node.className?.toString().orEmpty()
+        if ((node.isEditable || className.contains("EditText", ignoreCase = true)) && node.isVisibleToUser) {
+            return node
+        }
         for (i in 0 until node.childCount) {
             val found = findFirstEditable(node.getChild(i))
             if (found != null) return found

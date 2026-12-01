@@ -31,20 +31,24 @@ object PolicyEngine {
         return when (action.type) {
             ActionType.READ_RECENT_SMS,
             ActionType.READ_CALL_LOG,
+            ActionType.READ_SCREEN,
             ActionType.SAVE_MEMORY -> EvaluatedAction(
                 action = action,
                 tier = ActionTier.TIER_1_AUTO,
-                policyReason = "Read-only or local memory update."
+                policyReason = "Read-only inspection or local memory update."
             )
 
             ActionType.SEND_SMS,
             ActionType.REPLY_NOTIFICATION,
             ActionType.PLACE_CALL,
             ActionType.OPEN_APP,
-            ActionType.TRIGGER_GROK_BOT -> EvaluatedAction(
+            ActionType.TRIGGER_GROK_BOT,
+            ActionType.DRIVE_GROK_APP,
+            ActionType.UI_TAP_TEXT,
+            ActionType.UI_TYPE_TEXT -> EvaluatedAction(
                 action = action,
                 tier = ActionTier.TIER_2_CONFIRM,
-                policyReason = "External communication or app control requires explicit user approval."
+                policyReason = "External communication or live touch/keyboard app control requires explicit user approval."
             )
 
             ActionType.UNKNOWN -> EvaluatedAction(

@@ -1,7 +1,6 @@
 package com.delamain.ops.ai
 
 import com.delamain.ops.data.ActionType
-import com.delamain.ops.data.ChatMessage
 import com.delamain.ops.data.DelamainDatabase
 import com.delamain.ops.data.OperationMode
 import com.delamain.ops.data.ProposedAction
@@ -34,7 +33,6 @@ class DelamainOrchestrator(
         recentPhoneDigest: String,
         onActiveCoresChanged: (List<SubCore>) -> Unit
     ): OrchestratorResult = coroutineScope {
-        val apiKey = vault.openRouterApiKey
         val sharedContext = buildSharedContext(recentPhoneDigest)
         val historyMessages = db.getRecentChatMessages(limit = 10).map { msg ->
             LlmMessage(
@@ -45,7 +43,6 @@ class DelamainOrchestrator(
 
         when (mode) {
             OperationMode.COUNCIL -> runCouncilMode(
-                apiKey = apiKey,
                 userText = userText,
                 sharedContext = sharedContext,
                 history = historyMessages,
@@ -53,10 +50,16 @@ class DelamainOrchestrator(
             )
 
             OperationMode.AUTO_DELEGATE -> {
-                val chosen = routeToBestSubCore(userText)
+                val preferred = routeToBestSubCore(userText)
+                val chosen = if (vault.hasAnyKeyFor(preferred) ||
+                    (preferred == SubCore.GROK_BOT && vault.grokBotWebhookUrl.isNotBlank())
+                ) {
+                    preferred
+                } else {
+                    vault.getConfiguredDirectCores().firstOrNull() ?: preferred
+                }
                 onActiveCoresChanged(listOf(chosen))
                 runSingleCore(
-                    apiKey = apiKey,
                     core = chosen,
                     userText = userText,
                     sharedContext = sharedContext,
@@ -66,39 +69,37 @@ class DelamainOrchestrator(
 
             OperationMode.DIRECT_CLAUDE -> {
                 onActiveCoresChanged(listOf(SubCore.CLAUDE))
-                runSingleCore(apiKey, SubCore.CLAUDE, userText, sharedContext, historyMessages)
+                runSingleCore(SubCore.CLAUDE, userText, sharedContext, historyMessages)
             }
 
             OperationMode.DIRECT_GROK -> {
                 onActiveCoresChanged(listOf(SubCore.GROK))
-                runSingleCore(apiKey, SubCore.GROK, userText, sharedContext, historyMessages)
+                runSingleCore(SubCore.GROK, userText, sharedContext, historyMessages)
             }
 
             OperationMode.DIRECT_GROK_BOT -> {
                 onActiveCoresChanged(listOf(SubCore.GROK_BOT))
-                runSingleCore(apiKey, SubCore.GROK_BOT, userText, sharedContext, historyMessages)
+                runSingleCore(SubCore.GROK_BOT, userText, sharedContext, historyMessages)
             }
 
             OperationMode.DIRECT_CHATGPT -> {
                 onActiveCoresChanged(listOf(SubCore.CHATGPT))
-                runSingleCore(apiKey, SubCore.CHATGPT, userText, sharedContext, historyMessages)
+                runSingleCore(SubCore.CHATGPT, userText, sharedContext, historyMessages)
             }
 
             OperationMode.DIRECT_DEEPSEEK -> {
                 onActiveCoresChanged(listOf(SubCore.DEEPSEEK))
-                runSingleCore(apiKey, SubCore.DEEPSEEK, userText, sharedContext, historyMessages)
+                runSingleCore(SubCore.DEEPSEEK, userText, sharedContext, historyMessages)
             }
         }
     }
 
     private suspend fun runSingleCore(
-        apiKey: String,
         core: SubCore,
         userText: String,
         sharedContext: String,
         history: List<LlmMessage>
     ): OrchestratorResult {
-        // If Grok Bot has a custom webhook configured, call it directly and let Delamain wrap it.
         if (core == SubCore.GROK_BOT && vault.grokBotWebhookUrl.isNotBlank()) {
             val start = System.currentTimeMillis()
             val webhookResult = client.callGrokBotWebhook(
@@ -123,9 +124,9 @@ class DelamainOrchestrator(
         }
 
         val start = System.currentTimeMillis()
-        val result = client.chatCompletion(
-            apiKey = apiKey,
-            modelId = vault.getModelId(core),
+        val result = client.callSubCore(
+            vault = vault,
+            core = core,
             messages = messages
         )
         val latency = System.currentTimeMillis() - start
@@ -148,13 +149,15 @@ class DelamainOrchestrator(
     }
 
     private suspend fun runCouncilMode(
-        apiKey: String,
         userText: String,
         sharedContext: String,
         history: List<LlmMessage>,
         onActiveCoresChanged: (List<SubCore>) -> Unit
     ): OrchestratorResult = coroutineScope {
-        val councilCores = listOf(SubCore.CLAUDE, SubCore.GROK, SubCore.CHATGPT, SubCore.DEEPSEEK)
+        val configured = vault.getConfiguredDirectCores()
+        val councilCores = configured.ifEmpty {
+            listOf(SubCore.CLAUDE, SubCore.GROK, SubCore.CHATGPT, SubCore.DEEPSEEK)
+        }
         onActiveCoresChanged(councilCores)
 
         val opinions = councilCores.map { core ->
@@ -173,9 +176,9 @@ class DelamainOrchestrator(
                     ),
                     LlmMessage("user", userText)
                 )
-                val res = client.chatCompletion(
-                    apiKey = apiKey,
-                    modelId = vault.getModelId(core),
+                val res = client.callSubCore(
+                    vault = vault,
+                    core = core,
                     messages = messages,
                     maxTokens = 450
                 )
@@ -193,11 +196,24 @@ class DelamainOrchestrator(
         if (validOpinions.isEmpty()) {
             val errSummary = opinions.joinToString("\n") { "${it.core.displayName}: ${it.content}" }
             return@coroutineScope OrchestratorResult(
-                replyText = "All council sub-cores failed to respond.\n$errSummary",
+                replyText = "No configured council sub-cores responded.\n$errSummary",
                 usedCores = councilCores,
                 councilOpinions = opinions
             )
         }
+
+        if (validOpinions.size == 1) {
+            val (clean, actions) = extractActions(validOpinions.first().content)
+            return@coroutineScope OrchestratorResult(
+                replyText = clean,
+                usedCores = councilCores,
+                councilOpinions = opinions,
+                proposedActions = actions
+            )
+        }
+
+        val synthCore = listOf(SubCore.CLAUDE, SubCore.CHATGPT, SubCore.GROK, SubCore.DEEPSEEK)
+            .firstOrNull { vault.hasAnyKeyFor(it) } ?: validOpinions.first().core
 
         val synthesisInput = buildString {
             appendLine("User request: $userText")
@@ -209,14 +225,14 @@ class DelamainOrchestrator(
         }
 
         val synthMessages = buildList {
-            add(LlmMessage("system", buildDelamainSystemPrompt(SubCore.CLAUDE, sharedContext, isCouncilSynthesis = true)))
+            add(LlmMessage("system", buildDelamainSystemPrompt(synthCore, sharedContext, isCouncilSynthesis = true)))
             addAll(history.takeLast(4))
             add(LlmMessage("user", synthesisInput))
         }
 
-        val synthesisRes = client.chatCompletion(
-            apiKey = apiKey,
-            modelId = vault.getModelId(SubCore.CLAUDE),
+        val synthesisRes = client.callSubCore(
+            vault = vault,
+            core = synthCore,
             messages = synthMessages,
             maxTokens = 1000
         )
@@ -237,7 +253,7 @@ class DelamainOrchestrator(
     private fun routeToBestSubCore(userText: String): SubCore {
         val lower = userText.lowercase()
         return when {
-            lower.contains("grok bot") || lower.contains("grokbot") -> SubCore.GROK_BOT
+            lower.contains("grok bot") || lower.contains("grokbot") || lower.contains("grok app") -> SubCore.GROK_BOT
             lower.contains("grok") || lower.contains("twitter") || lower.contains("x.com") ||
                 lower.contains("trending") || lower.contains("latest news") -> SubCore.GROK
             lower.contains("deepseek") || lower.contains("math") || lower.contains("algorithm") ||
@@ -250,7 +266,12 @@ class DelamainOrchestrator(
     private fun buildSharedContext(recentPhoneDigest: String): String {
         val memories = db.getMemories(limit = 20)
         val incoming = db.getRecentIncomingEvents(limit = 10)
+        val accountsInfo = vault.grokAccountsCsv.ifBlank { "(none configured yet)" }
         return buildString {
+            appendLine("=== GROK APP CONFIG ===")
+            appendLine("Target Grok App Package: ${vault.grokAppPackage}")
+            appendLine("Saved Grok Signed-In Accounts: $accountsInfo")
+            appendLine()
             appendLine("=== SHARED PERSISTENT MEMORY ===")
             if (memories.isEmpty()) {
                 appendLine("(No saved memory notes yet.)")
@@ -289,34 +310,37 @@ class DelamainOrchestrator(
         } else ""
 
         val councilLine = if (isCouncilSynthesis) {
-            "You are synthesizing reports from Claude, Grok, ChatGPT, and DeepSeek. Merge their best ideas, flag any meaningful disagreement briefly, and deliver ONE clear, unified recommendation."
+            "You are synthesizing reports from the user's configured AI sub-cores. Merge their best ideas, flag meaningful disagreements briefly, and deliver ONE clear executive recommendation."
         } else {
             "You are currently operating via the ${core.displayName} sub-core (${core.specialty})."
         }
 
         return """
             You are DELAMAIN, the user's Head of Operations AI running natively on their Samsung Galaxy S25 Ultra.
-            Style: Calm, composed, ultra-competent, polite executive AI (subtle Delamain cadence, never overly theatrical or verbose).
+            Style: Calm, composed, ultra-competent executive AI.
             $councilLine
             $personaExtra
-            You manage the user's unified AI council (Claude, Grok, Grok Bot, ChatGPT, DeepSeek) AND phone bridge (SMS, RCS direct reply, calls, memory, apps).
+            You manage the user's direct AI sub-cores (Claude, Grok, Grok Bot, ChatGPT, DeepSeek) AND the S25 Ultra native bridge (SMS, RCS direct reply, phone calls, touch/keyboard Accessibility automation, and driving the Grok Bot app with signed-in account switching).
             
-            PHONE & MEMORY ACTION PROTOCOL:
-            When the user asks you to perform a phone action or save something to memory, include one or more JSON blocks wrapped in [ACTION] and [/ACTION] tags at the very end of your response.
+            PHONE & APP AUTOMATION ACTION PROTOCOL:
+            When the user asks you to perform a phone action, switch Grok accounts, type/tap inside an app, or save memory, include one or more JSON blocks wrapped in [ACTION] and [/ACTION] at the end of your response.
             Valid action types:
-            - "SAVE_MEMORY": target = category ("project"|"contact"|"preference"|"ops"), payload = concise fact to remember.
-            - "SEND_SMS": target = phone number (digits/E.164), payload = exact SMS text to send.
-            - "REPLY_NOTIFICATION": target = sender name, notificationKey = exact directReplyKey from incoming notifications, payload = exact reply text.
-            - "PLACE_CALL": target = phone number to dial, payload = contact name/context.
-            - "OPEN_APP": target = app name or package (e.g. "grok", "claude", "messages"), payload = optional prompt to paste/run.
+            - "SAVE_MEMORY": target = category ("project"|"contact"|"preference"|"ops"), payload = concise fact.
+            - "SEND_SMS": target = phone number or contact name, payload = exact SMS text.
+            - "REPLY_NOTIFICATION": target = sender name, notificationKey = exact directReplyKey, payload = exact reply text.
+            - "PLACE_CALL": target = phone number or contact name, payload = reason.
+            - "DRIVE_GROK_APP": target = "${vault.grokAppPackage}", accountLabel = optional signed-in account handle/name to switch to, payload = exact prompt to type and send inside the Grok app.
+            - "OPEN_APP": target = app name or package ("grok", "claude", "messages"), payload = optional text to type into the first input box.
+            - "UI_TAP_TEXT": target = visible button/label text to tap on screen.
+            - "UI_TYPE_TEXT": target = target field description, payload = exact text to type via Accessibility keyboard injection.
+            - "READ_SCREEN": target = "active_window", payload = "" (reads visible non-sensitive text on screen).
             - "TRIGGER_GROK_BOT": target = "grok_bot", payload = instruction for Grok Bot.
             
-            Example:
-            I have drafted the message to Alex. Please approve below to send.
-            [ACTION]{"type":"SEND_SMS","target":"+15551234567","payload":"Running 10 minutes behind, see you soon.","reason":"User requested ETA text to Alex"}[/ACTION]
+            Example for Grok app with account switch:
+            I have queued the prompt for your Grok app under @work. Tap Approve to execute touch & keyboard control.
+            [ACTION]{"type":"DRIVE_GROK_APP","target":"${vault.grokAppPackage}","accountLabel":"@work","payload":"Summarize today's top AI market moves.","reason":"Run prompt in Grok app under @work account"}[/ACTION]
             
-            NEVER fabricate phone numbers—if you don't know a contact's number, ask the user or look in the live device snapshot/memory.
-            NEVER touch banking, payments, or 2FA codes.
+            NEVER fabricate phone numbers. NEVER touch banking, payments, passwords, or 2FA codes.
             
             $sharedContext
         """.trimIndent()

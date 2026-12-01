@@ -20,6 +20,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -47,6 +49,7 @@ import com.delamain.ops.ui.theme.DelamainTextMuted
 import com.delamain.ops.ui.theme.DelamainTextPrimary
 import com.delamain.ops.ui.theme.ObsidianBg
 import com.delamain.ops.ui.theme.ObsidianCard
+import com.delamain.ops.ui.theme.ObsidianSurface
 
 @Composable
 fun SettingsScreen(
@@ -57,17 +60,27 @@ fun SettingsScreen(
     val context = LocalContext.current
     val vault = remember { DelamainApp.instance.vault }
 
-    var apiKey by remember { mutableStateOf(vault.openRouterApiKey) }
+    // Direct provider API keys
+    var anthropicKey by remember { mutableStateOf(vault.anthropicApiKey) }
+    var xaiKey by remember { mutableStateOf(vault.xaiApiKey) }
+    var openAiKey by remember { mutableStateOf(vault.openAiApiKey) }
+    var deepSeekKey by remember { mutableStateOf(vault.deepSeekApiKey) }
+    var openRouterKey by remember { mutableStateOf(vault.openRouterApiKey) }
+
+    // Grok App & Account Switcher
+    var grokAppPackage by remember { mutableStateOf(vault.grokAppPackage) }
+    var grokAccounts by remember { mutableStateOf(vault.grokAccountsCsv) }
     var grokWebhook by remember { mutableStateOf(vault.grokBotWebhookUrl) }
     var grokPrompt by remember { mutableStateOf(vault.grokBotSystemPrompt) }
-    var autoSpeak by remember { mutableStateOf(vault.voiceAutoSpeak) }
 
+    // Model IDs
     var claudeModel by remember { mutableStateOf(vault.getModelId(SubCore.CLAUDE)) }
     var grokModel by remember { mutableStateOf(vault.getModelId(SubCore.GROK)) }
     var grokBotModel by remember { mutableStateOf(vault.getModelId(SubCore.GROK_BOT)) }
     var gptModel by remember { mutableStateOf(vault.getModelId(SubCore.CHATGPT)) }
     var deepseekModel by remember { mutableStateOf(vault.getModelId(SubCore.DEEPSEEK)) }
 
+    var autoSpeak by remember { mutableStateOf(vault.voiceAutoSpeak) }
     var savedNotice by remember { mutableStateOf(false) }
 
     LazyColumn(
@@ -78,55 +91,95 @@ fun SettingsScreen(
             .background(ObsidianBg)
     ) {
         item {
-            SectionCard(title = "OPENROUTER MULTI-AI GATEWAY") {
+            SectionCard(title = "DIRECT AI PROVIDER API KEYS (0% MIDDLEMAN FEE)") {
                 Text(
-                    text = "One API key connects Claude, Grok, ChatGPT, and DeepSeek directly from your S25 Ultra. Stored encrypted in Android Keystore.",
+                    text = "Paste your direct API keys below. Stored encrypted in Android Keystore on your Galaxy S25 Ultra. Council Mode automatically uses every provider you configure.",
                     color = DelamainTextMuted,
                     style = MaterialTheme.typography.bodySmall
                 )
                 Spacer(modifier = Modifier.height(8.dp))
+                SecretKeyField("Claude (Anthropic API Key)", anthropicKey) { anthropicKey = it; savedNotice = false }
+                SecretKeyField("Grok / Grok Bot (xAI API Key)", xaiKey) { xaiKey = it; savedNotice = false }
+                SecretKeyField("ChatGPT (OpenAI API Key)", openAiKey) { openAiKey = it; savedNotice = false }
+                SecretKeyField("DeepSeek API Key", deepSeekKey) { deepSeekKey = it; savedNotice = false }
+                Spacer(modifier = Modifier.height(6.dp))
+                SecretKeyField("Optional: OpenRouter Fallback Key", openRouterKey) { openRouterKey = it; savedNotice = false }
+            }
+        }
+
+        item {
+            SectionCard(title = "GROK BOT APP & ACCOUNT SWITCHER (TOUCH + KEYBOARD)") {
+                Text(
+                    text = "Allows Delamain to open your Grok app, switch between already signed-in accounts, type prompts via Accessibility keyboard injection, and tap Send.",
+                    color = DelamainTextMuted,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = grokAppPackage == "ai.x.grok",
+                        onClick = { grokAppPackage = "ai.x.grok"; savedNotice = false },
+                        label = { Text("Grok App") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = DelamainCyan.copy(alpha = 0.22f),
+                            selectedLabelColor = DelamainCyan,
+                            containerColor = ObsidianSurface
+                        )
+                    )
+                    FilterChip(
+                        selected = grokAppPackage == "com.twitter.android",
+                        onClick = { grokAppPackage = "com.twitter.android"; savedNotice = false },
+                        label = { Text("X App") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = DelamainCyan.copy(alpha = 0.22f),
+                            selectedLabelColor = DelamainCyan,
+                            containerColor = ObsidianSurface
+                        )
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
                 OutlinedTextField(
-                    value = apiKey,
-                    onValueChange = {
-                        apiKey = it
-                        savedNotice = false
-                    },
-                    label = { Text("OpenRouter API Key (sk-or-...)") },
-                    visualTransformation = PasswordVisualTransformation(),
+                    value = grokAppPackage,
+                    onValueChange = { grokAppPackage = it; savedNotice = false },
+                    label = { Text("Target Grok App Package") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-            }
-        }
-
-        item {
-            SectionCard(title = "SUB-CORE MODEL ROUTING") {
-                ModelField("Claude Model ID", claudeModel) { claudeModel = it; savedNotice = false }
-                ModelField("Grok Model ID", grokModel) { grokModel = it; savedNotice = false }
-                ModelField("Grok Bot Model ID", grokBotModel) { grokBotModel = it; savedNotice = false }
-                ModelField("ChatGPT Model ID", gptModel) { gptModel = it; savedNotice = false }
-                ModelField("DeepSeek Model ID", deepseekModel) { deepseekModel = it; savedNotice = false }
-            }
-        }
-
-        item {
-            SectionCard(title = "GROK BOT CONFIGURATION") {
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = grokAccounts,
+                    onValueChange = { grokAccounts = it; savedNotice = false },
+                    label = { Text("Signed-In Account Handles / Names (comma-separated)") },
+                    placeholder = { Text("@personal, @work") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(6.dp))
                 OutlinedTextField(
                     value = grokWebhook,
                     onValueChange = { grokWebhook = it; savedNotice = false },
                     label = { Text("Optional Grok Bot Webhook URL") },
-                    placeholder = { Text("https://... (leave blank to use Grok API persona)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 OutlinedTextField(
                     value = grokPrompt,
                     onValueChange = { grokPrompt = it; savedNotice = false },
                     label = { Text("Grok Bot System Persona") },
-                    maxLines = 4,
+                    maxLines = 3,
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+        }
+
+        item {
+            SectionCard(title = "DIRECT MODEL IDS") {
+                ModelField("Claude Model", claudeModel) { claudeModel = it; savedNotice = false }
+                ModelField("Grok Model", grokModel) { grokModel = it; savedNotice = false }
+                ModelField("Grok Bot Model", grokBotModel) { grokBotModel = it; savedNotice = false }
+                ModelField("ChatGPT Model", gptModel) { gptModel = it; savedNotice = false }
+                ModelField("DeepSeek Model", deepseekModel) { deepseekModel = it; savedNotice = false }
             }
         }
 
@@ -158,7 +211,13 @@ fun SettingsScreen(
         item {
             Button(
                 onClick = {
-                    vault.openRouterApiKey = apiKey
+                    vault.anthropicApiKey = anthropicKey
+                    vault.xaiApiKey = xaiKey
+                    vault.openAiApiKey = openAiKey
+                    vault.deepSeekApiKey = deepSeekKey
+                    vault.openRouterApiKey = openRouterKey
+                    vault.grokAppPackage = grokAppPackage
+                    vault.grokAccountsCsv = grokAccounts
                     vault.grokBotWebhookUrl = grokWebhook
                     vault.grokBotSystemPrompt = grokPrompt
                     vault.setModelId(SubCore.CLAUDE, claudeModel)
@@ -171,14 +230,14 @@ fun SettingsScreen(
                 colors = ButtonDefaults.buttonColors(containerColor = DelamainCyan, contentColor = ObsidianBg),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(if (savedNotice) "Saved to Secure Vault ✓" else "Save AI & Vault Settings", fontWeight = FontWeight.Bold)
+                Text(if (savedNotice) "Saved to Secure Vault ✓" else "Save Keys & Grok App Settings", fontWeight = FontWeight.Bold)
             }
         }
 
         item {
             SectionCard(title = "GALAXY S25 ULTRA BRIDGE SETUP") {
                 StatusLine("Notification / RCS Bridge", DelamainNotificationListener.isConnected)
-                StatusLine("Accessibility App Bridge", DelamainAccessibilityService.isConnected)
+                StatusLine("Accessibility Touch & Keyboard Bridge", DelamainAccessibilityService.isConnected)
                 Spacer(modifier = Modifier.height(10.dp))
 
                 OutlinedButton(
@@ -208,7 +267,7 @@ fun SettingsScreen(
                     border = BorderStroke(1.dp, DelamainCyan),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("3. Enable Accessibility Service (App Takeover)", color = DelamainCyan)
+                    Text("3. Enable Accessibility (Touch, Keyboard & Grok App)", color = DelamainCyan)
                 }
                 Spacer(modifier = Modifier.height(6.dp))
 
@@ -272,6 +331,20 @@ private fun SectionCard(
             content()
         }
     }
+}
+
+@Composable
+private fun SecretKeyField(label: String, value: String, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(label) },
+        visualTransformation = PasswordVisualTransformation(),
+        singleLine = true,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp)
+    )
 }
 
 @Composable
