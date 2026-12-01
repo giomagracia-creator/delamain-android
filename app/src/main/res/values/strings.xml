@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">Delamain Ops</string>
+    <string name="notification_listener_label">Delamain Message &amp; RCS Bridge</string>
+    <string name="accessibility_service_label">Delamain App Automation Bridge</string>
+    <string name="accessibility_service_description">Allows Delamain Head of Operations to inspect non-sensitive app screens and assist with approved actions in apps such as Grok or Claude. Banking and 2FA screens are strictly blocked.</string>
+</resources>

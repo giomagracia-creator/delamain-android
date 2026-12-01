@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DELAMAIN OPS // Galaxy S25 Ultra Portal</title>
+  <style>
+    :root {
+      --bg: #040911;
+      --surface: #0a1424;
+      --card: #0f1d32;
+      --cyan: #00e5ff;
+      --amber: #ffb300;
+      --green: #00e676;
+      --text: #e6f4ff;
+      --muted: #7fa3c2;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: radial-gradient(circle at top, #0a1b33 0%, var(--bg) 60%);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      padding: 28px 16px 48px;
+    }
+    .shell {
+      width: 100%;
+      max-width: 520px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .hero {
+      background: var(--surface);
+      border: 1px solid rgba(0, 229, 255, 0.35);
+      border-radius: 20px;
+      padding: 28px 20px;
+      text-align: center;
+      box-shadow: 0 0 36px rgba(0, 229, 255, 0.12);
+    }
+    .core-ring {
+      width: 104px;
+      height: 104px;
+      margin: 0 auto 16px;
+      border-radius: 50%;
+      border: 3px solid var(--cyan);
+      box-shadow: 0 0 24px rgba(0, 229, 255, 0.45), inset 0 0 18px rgba(0, 229, 255, 0.25);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      animation: pulse 2.4s ease-in-out infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { transform: scale(1); box-shadow: 0 0 20px rgba(0, 229, 255, 0.35); }
+      50% { transform: scale(1.04); box-shadow: 0 0 34px rgba(0, 229, 255, 0.65); }
+    }
+    .eyes { display: flex; gap: 22px; }
+    .eye { width: 12px; height: 7px; border-radius: 3px; background: var(--cyan); }
+    .mouth { width: 34px; height: 4px; border-radius: 99px; background: var(--cyan); opacity: 0.9; }
+    .eyebrow {
+      font-size: 11px;
+      letter-spacing: 2px;
+      color: var(--cyan);
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+    h1 { font-size: 26px; font-weight: 800; margin-bottom: 8px; }
+    .subtitle { font-size: 14px; color: var(--muted); line-height: 1.5; margin-bottom: 20px; }
+    .btn {
+      display: block;
+      width: 100%;
+      padding: 16px 20px;
+      border-radius: 14px;
+      background: var(--cyan);
+      color: var(--bg);
+      font-weight: 800;
+      font-size: 15px;
+      text-decoration: none;
+      letter-spacing: 0.5px;
+      transition: transform 0.15s ease, opacity 0.15s ease;
+    }
+    .btn:active { transform: scale(0.98); }
+    .meta {
+      margin-top: 12px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid rgba(127, 163, 194, 0.2);
+      border-radius: 16px;
+      padding: 18px;
+    }
+    .card h2 {
+      font-size: 13px;
+      letter-spacing: 1.4px;
+      color: var(--cyan);
+      margin-bottom: 12px;
+    }
+    .pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .pill {
+      padding: 6px 10px;
+      border-radius: 999px;
+      background: rgba(0, 229, 255, 0.12);
+      border: 1px solid rgba(0, 229, 255, 0.35);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+    }
+    ol {
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 13.5px;
+      color: var(--text);
+      line-height: 1.45;
+    }
+    code {
+      background: rgba(0, 229, 255, 0.12);
+      padding: 2px 6px;
+      border-radius: 6px;
+      color: var(--cyan);
+      font-size: 12px;
+    }
+    .config-row {
+      margin-top: 12px;
+      display: flex;
+      gap: 8px;
+    }
+    input {
+      flex: 1;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid rgba(0, 229, 255, 0.35);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 13px;
+    }
+    button.small {
+      padding: 10px 14px;
+      border-radius: 10px;
+      border: none;
+      background: rgba(0, 229, 255, 0.2);
+      color: var(--cyan);
+      font-weight: 700;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <section class="hero">
+      <div class="core-ring" aria-hidden="true">
+        <div class="eyes"><div class="eye"></div><div class="eye"></div></div>
+        <div class="mouth"></div>
+      </div>
+      <div class="eyebrow">DELAMAIN HEAD OF OPERATIONS // V1.0</div>
+      <h1>Galaxy S25 Ultra APK</h1>
+      <p class="subtitle">
+        100% phone-native AI operations console unifying Claude, Grok, Grok Bot, ChatGPT, and DeepSeek with shared memory, SMS/RCS, and call controls.
+      </p>
+      <a id="downloadBtn" class="btn" href="#">DOWNLOAD LATEST .APK</a>
+      <div id="releaseMeta" class="meta">Configure your GitHub repo below to link live GitHub Releases.</div>
+    </section>
+
+    <section class="card">
+      <h2>UNIFIED SUB-CORES</h2>
+      <div class="pills">
+        <span class="pill">Claude</span>
+        <span class="pill">Grok</span>
+        <span class="pill">Grok Bot</span>
+        <span class="pill">ChatGPT</span>
+        <span class="pill">DeepSeek</span>
+        <span class="pill">Council Mode</span>
+        <span class="pill">SMS / RCS</span>
+        <span class="pill">Calls</span>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>S25 ULTRA INSTALL &amp; SETUP</h2>
+      <ol>
+        <li>Tap <strong>DOWNLOAD LATEST .APK</strong> above on your Galaxy S25 Ultra.</li>
+        <li>Open the downloaded file and allow <strong>Install unknown apps</strong> for your browser.</li>
+        <li>Open <strong>Delamain Ops &rarr; Setup</strong> and paste your <code>OpenRouter API Key</code>.</li>
+        <li>Tap the 1-tap Bridge buttons to enable <strong>SMS/Calls</strong>, <strong>Notification Access (RCS)</strong>, <strong>Accessibility</strong>, and <strong>One UI Battery &rarr; Unrestricted</strong>.</li>
+      </ol>
+    </section>
+
+    <section class="card">
+      <h2>GITHUB RELEASE SOURCE</h2>
+      <p style="font-size:12.5px; color:var(--muted);">
+        Set your repository slug (<code>username/delamain-android</code>) once, or update <code>DEFAULT_REPO</code> in <code>portal/index.html</code>.
+      </p>
+      <div class="config-row">
+        <input id="repoInput" type="text" placeholder="your-username/delamain-android" />
+        <button class="small" id="saveRepoBtn">Link</button>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    // Linked to your GitHub account (create repo "delamain-android" or edit below)
+    const DEFAULT_REPO = "giomagracia-creator/delamain-android";
+
+    const params = new URLSearchParams(window.location.search);
+    const storedRepo = localStorage.getItem("delamain_github_repo");
+    const activeRepo = params.get("repo") || storedRepo || DEFAULT_REPO;
+
+    const repoInput = document.getElementById("repoInput");
+    const downloadBtn = document.getElementById("downloadBtn");
+    const releaseMeta = document.getElementById("releaseMeta");
+
+    repoInput.value = activeRepo;
+
+    function applyRepo(repo) {
+      const clean = repo.trim().replace(/^https?:\/\/github\.com\//, "").replace(/\/$/, "");
+      if (!clean || clean.includes("YOUR_GITHUB_USERNAME")) {
+        downloadBtn.href = "#";
+        releaseMeta.textContent = "Enter your GitHub username/repo below after pushing to GitHub.";
+        return;
+      }
+      const apkUrl = `https://github.com/${clean}/releases/download/latest/delamain-ops-latest.apk`;
+      downloadBtn.href = apkUrl;
+      releaseMeta.textContent = `Linked to github.com/${clean} (Release: latest)`;
+
+      fetch(`https://api.github.com/repos/${clean}/releases/tags/latest`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data && data.published_at) {
+            const dt = new Date(data.published_at).toLocaleString();
+            releaseMeta.textContent = `Latest build ready • Updated ${dt}`;
+          }
+        })
+        .catch(() => {});
+    }
+
+    document.getElementById("saveRepoBtn").addEventListener("click", () => {
+      const val = repoInput.value.trim();
+      localStorage.setItem("delamain_github_repo", val);
+      applyRepo(val);
+    });
+
+    applyRepo(activeRepo);
+  </script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+-keep class com.delamain.ops.ai.** { *; }
+-keep class com.delamain.ops.data.** { *; }
+-keepattributes *Annotation*, InnerClasses
+-dontwarn kotlinx.serialization.**
