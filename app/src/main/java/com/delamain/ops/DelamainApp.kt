@@ -2,7 +2,7 @@ package com.delamain.ops
 
 import android.app.Application
 import com.delamain.ops.ai.DelamainOrchestrator
-import com.delamain.ops.ai.OpenRouterClient
+import com.delamain.ops.ai.ClaudeClient
 import com.delamain.ops.bridge.PhoneBridge
 import com.delamain.ops.data.DelamainDatabase
 import com.delamain.ops.data.SecureVault
@@ -25,10 +25,11 @@ class DelamainApp : Application() {
         super.onCreate()
         instance = this
         vault = SecureVault(this)
+        vault.purgeLegacyKeys()
         database = DelamainDatabase(this)
         phoneBridge = PhoneBridge(this)
         orchestrator = DelamainOrchestrator(
-            client = OpenRouterClient(),
+            client = ClaudeClient(),
             vault = vault,
             db = database
         )

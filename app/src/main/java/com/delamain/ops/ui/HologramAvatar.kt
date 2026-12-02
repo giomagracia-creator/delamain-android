@@ -31,7 +31,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.delamain.ops.data.DelamainAvatarState
-import com.delamain.ops.data.SubCore
 import com.delamain.ops.ui.theme.DelamainAmber
 import com.delamain.ops.ui.theme.DelamainCyan
 import com.delamain.ops.ui.theme.DelamainCyanSoft
@@ -49,7 +48,6 @@ import kotlin.math.sin
 fun HologramAvatar(
     avatarState: DelamainAvatarState,
     audioAmplitude: Float,
-    activeCores: List<SubCore>,
     modifier: Modifier = Modifier
 ) {
     val transition = rememberInfiniteTransition(label = "delamain_hologram")
@@ -92,10 +90,7 @@ fun HologramAvatar(
     val statusText = when (avatarState) {
         DelamainAvatarState.IDLE -> "DELAMAIN CORE // ONLINE"
         DelamainAvatarState.LISTENING -> "VOICE LINK // LISTENING"
-        DelamainAvatarState.THINKING -> {
-            val names = activeCores.joinToString(" • ") { it.shortCode }
-            if (names.isNotBlank()) "ORCHESTRATING // $names" else "ORCHESTRATING SUB-CORES"
-        }
+        DelamainAvatarState.THINKING -> "WORKING // CLAUDE"
         DelamainAvatarState.SPEAKING -> "TRANSMITTING // VOICE ACTIVE"
         DelamainAvatarState.APPROVAL_REQUIRED -> "TIER-2 AUTHORIZATION REQUIRED"
     }

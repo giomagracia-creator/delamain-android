@@ -1,9 +1,13 @@
 package com.delamain.ops.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.delamain.ops.DelamainApp
+import com.delamain.ops.ai.ActionHandler
+import com.delamain.ops.ai.ImageLoader
+import com.delamain.ops.ai.ToolOutcome
 import com.delamain.ops.bridge.DelamainAccessibilityService
 import com.delamain.ops.bridge.DelamainNotificationListener
 import com.delamain.ops.bridge.PolicyEngine
@@ -16,26 +20,34 @@ import com.delamain.ops.data.DelamainAvatarState
 import com.delamain.ops.data.EvaluatedAction
 import com.delamain.ops.data.IncomingMessageEvent
 import com.delamain.ops.data.MemoryNote
-import com.delamain.ops.data.OperationMode
-import com.delamain.ops.data.SubCore
+import com.delamain.ops.data.ProposedAction
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+/** What the user chose on an approval card. */
+enum class ApprovalChoice { ONCE, WHOLE_TASK, DENY }
+
 data class DelamainUiState(
     val messages: List<ChatMessage> = emptyList(),
     val memories: List<MemoryNote> = emptyList(),
     val incomingEvents: List<IncomingMessageEvent> = emptyList(),
     val auditLog: List<AuditEntry> = emptyList(),
-    val operationMode: OperationMode = OperationMode.AUTO_DELEGATE,
     val avatarState: DelamainAvatarState = DelamainAvatarState.IDLE,
-    val activeCores: List<SubCore> = emptyList(),
     val audioAmplitude: Float = 0f,
     val partialTranscript: String = "",
     val pendingApproval: EvaluatedAction? = null,
+    /** True when the pending action is one that always needs its own approval (sends, calls, installs). */
+    val pendingAlwaysAsk: Boolean = false,
+    val attachments: List<Uri> = emptyList(),
+    /** Latest one-line narration while Delamain is working. */
+    val liveStep: String? = null,
     val statusBanner: String? = null,
     val isBusy: Boolean = false
 )
@@ -53,331 +65,263 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             messages = db.getRecentChatMessages(),
             memories = db.getMemories(),
             incomingEvents = db.getRecentIncomingEvents(),
-            auditLog = db.getAuditLog(),
-            operationMode = vault.defaultMode
+            auditLog = db.getAuditLog()
         )
     )
     val uiState: StateFlow<DelamainUiState> = _uiState.asStateFlow()
+
+    private var currentTask: Job? = null
+    private var approvalGate: CompletableDeferred<ApprovalChoice>? = null
+    /** Set when the user taps "Approve task": screen actions in the current task run without asking again. */
+    @Volatile private var taskApproved = false
 
     private val voiceController = VoiceController(
         context = application,
         onRmsChanged = { amp -> _uiState.update { it.copy(audioAmplitude = amp) } },
         onListeningStateChanged = { listening ->
-            _uiState.update { state ->
-                val nextAvatar = when {
-                    listening -> DelamainAvatarState.LISTENING
-                    state.pendingApproval != null -> DelamainAvatarState.APPROVAL_REQUIRED
-                    state.isBusy -> DelamainAvatarState.THINKING
-                    else -> DelamainAvatarState.IDLE
-                }
-                state.copy(avatarState = nextAvatar)
-            }
+            _uiState.update { it.copy(avatarState = if (listening) DelamainAvatarState.LISTENING else restingAvatar(it)) }
         },
         onSpeakingStateChanged = { speaking ->
-            _uiState.update { state ->
-                val nextAvatar = when {
-                    speaking -> DelamainAvatarState.SPEAKING
-                    state.pendingApproval != null -> DelamainAvatarState.APPROVAL_REQUIRED
-                    state.isBusy -> DelamainAvatarState.THINKING
-                    else -> DelamainAvatarState.IDLE
-                }
-                state.copy(avatarState = nextAvatar)
-            }
+            _uiState.update { it.copy(avatarState = if (speaking) DelamainAvatarState.SPEAKING else restingAvatar(it)) }
         },
-        onPartialTranscript = { partial ->
-            _uiState.update { it.copy(partialTranscript = partial) }
-        },
+        onPartialTranscript = { partial -> _uiState.update { it.copy(partialTranscript = partial) } },
         onFinalTranscript = { finalText ->
             _uiState.update { it.copy(partialTranscript = "") }
             sendUserPrompt(finalText)
         },
-        onVoiceError = { err ->
-            _uiState.update { it.copy(statusBanner = err) }
-        }
+        onVoiceError = { err -> _uiState.update { it.copy(statusBanner = err) } }
     )
 
     init {
-        DelamainNotificationListener.onNewEventCallback = {
-            refreshLocalStores()
-        }
+        DelamainNotificationListener.onNewEventCallback = { refreshLocalStores() }
         if (_uiState.value.messages.isEmpty()) {
             val welcome = ChatMessage(
                 role = "delamain",
-                content = "Good day. Delamain Operations Core v1.2 is online on your Galaxy S25 Ultra. Open Setup to paste your Google Gemini (Lead Brain) and DeepSeek (Token Optimizer) API keys—plus optional Grok, Claude, and ChatGPT keys—and enable Accessibility for Grok app & Play Store controls.",
-                activeCores = listOf(SubCore.GEMINI)
+                content = if (vault.hasApiKey) {
+                    "Hi! I'm Delamain, now running on Claude. Tell me what you need, or attach a photo."
+                } else {
+                    "Hi! I'm Delamain. Open the Brain tab and paste your Anthropic API key to wake me up."
+                }
             )
             db.saveChatMessage(welcome)
             _uiState.update { it.copy(messages = listOf(welcome)) }
         }
     }
 
-    fun setOperationMode(mode: OperationMode) {
-        vault.defaultMode = mode
-        _uiState.update { it.copy(operationMode = mode) }
+    private fun restingAvatar(state: DelamainUiState) = when {
+        state.pendingApproval != null -> DelamainAvatarState.APPROVAL_REQUIRED
+        state.isBusy -> DelamainAvatarState.THINKING
+        else -> DelamainAvatarState.IDLE
     }
+
+    // --- Input ---
 
     fun toggleVoiceInput() {
-        if (_uiState.value.avatarState == DelamainAvatarState.LISTENING) {
-            voiceController.stopListening()
-        } else {
-            voiceController.startListening()
-        }
+        if (_uiState.value.avatarState == DelamainAvatarState.LISTENING) voiceController.stopListening()
+        else voiceController.startListening()
     }
 
-    fun stopSpeaking() {
-        voiceController.stopSpeaking()
+    fun stopSpeaking() = voiceController.stopSpeaking()
+
+    fun dismissBanner() = _uiState.update { it.copy(statusBanner = null) }
+
+    fun addAttachments(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        _uiState.update { it.copy(attachments = (it.attachments + uris).distinct().take(MAX_ATTACHMENTS)) }
     }
 
-    fun dismissBanner() {
-        _uiState.update { it.copy(statusBanner = null) }
-    }
+    fun removeAttachment(uri: Uri) = _uiState.update { it.copy(attachments = it.attachments - uri) }
 
     fun sendUserPrompt(rawText: String) {
         val text = rawText.trim()
-        if (text.isBlank() || _uiState.value.isBusy) return
+        val attachmentUris = _uiState.value.attachments
+        if ((text.isBlank() && attachmentUris.isEmpty()) || _uiState.value.isBusy) return
 
-        val userMsg = ChatMessage(role = "user", content = text)
+        val userMsg = ChatMessage(role = "user", content = text, attachmentCount = attachmentUris.size)
         db.saveChatMessage(userMsg)
+        taskApproved = false
         _uiState.update {
             it.copy(
                 messages = it.messages + userMsg,
+                attachments = emptyList(),
                 isBusy = true,
                 avatarState = DelamainAvatarState.THINKING,
+                liveStep = "Thinking…",
                 statusBanner = null
             )
         }
 
-        viewModelScope.launch(Dispatchers.IO) {
-            val phoneSnapshot = bridge.buildLiveDeviceSnapshot()
-            val result = orchestrator.processUserTurn(
-                userText = text,
-                mode = _uiState.value.operationMode,
-                recentPhoneDigest = phoneSnapshot,
-                onActiveCoresChanged = { cores ->
-                    _uiState.update { it.copy(activeCores = cores) }
-                }
-            )
-
-            val replyMsg = ChatMessage(
-                role = "delamain",
-                content = result.replyText,
-                activeCores = result.usedCores,
-                councilOpinions = result.councilOpinions
-            )
-            db.saveChatMessage(replyMsg)
-
-            var queuedApproval: EvaluatedAction? = null
-            for (proposed in result.proposedActions) {
-                val evaluated = PolicyEngine.evaluate(proposed)
-                when (evaluated.tier) {
-                    ActionTier.TIER_1_AUTO -> executeTier1Action(evaluated)
-                    ActionTier.TIER_2_CONFIRM -> {
-                        if (queuedApproval == null) {
-                            queuedApproval = evaluated
-                        }
-                    }
-                    ActionTier.TIER_3_BLOCKED -> {
-                        db.recordAudit(
-                            actionType = proposed.type.name,
-                            tier = ActionTier.TIER_3_BLOCKED,
-                            target = proposed.target,
-                            status = "BLOCKED",
-                            detail = evaluated.policyReason
-                        )
-                    }
-                }
+        currentTask = viewModelScope.launch(Dispatchers.IO) {
+            val reply = try {
+                val images = attachmentUris.mapNotNull { ImageLoader.load(app, it) }
+                val result = orchestrator.processUserTurn(
+                    userText = text,
+                    images = images,
+                    recentPhoneDigest = bridge.buildLiveDeviceSnapshot(),
+                    handler = ActionHandler { action -> handleAction(action) },
+                    onProgress = { line -> _uiState.update { it.copy(liveStep = line.lineSequence().firstOrNull()?.take(140)) } }
+                )
+                result.replyText
+            } catch (e: CancellationException) {
+                "Stopped."
+            } catch (e: Exception) {
+                "⚠️ Something went wrong: ${e.message}"
             }
 
+            val replyMsg = ChatMessage(role = "delamain", content = reply)
+            db.saveChatMessage(replyMsg)
             refreshLocalStores()
             _uiState.update {
                 it.copy(
                     messages = it.messages + replyMsg,
                     isBusy = false,
-                    pendingApproval = queuedApproval ?: it.pendingApproval,
-                    avatarState = if (queuedApproval != null) {
-                        DelamainAvatarState.APPROVAL_REQUIRED
-                    } else {
-                        DelamainAvatarState.IDLE
-                    }
+                    liveStep = null,
+                    pendingApproval = null,
+                    avatarState = DelamainAvatarState.IDLE
                 )
             }
+            if (vault.voiceAutoSpeak && reply != "Stopped.") voiceController.speak(reply)
+        }
+    }
 
-            if (vault.voiceAutoSpeak) {
-                voiceController.speak(result.replyText)
+    /** Stop button: cancels the running task and any pending approval. */
+    fun stopTask() {
+        approvalGate?.complete(ApprovalChoice.DENY)
+        currentTask?.cancel()
+    }
+
+    // --- Actions requested by Claude ---
+
+    private suspend fun handleAction(action: ProposedAction): ToolOutcome {
+        val evaluated = PolicyEngine.evaluate(action)
+        return when (evaluated.tier) {
+            ActionTier.TIER_3_BLOCKED -> {
+                audit(evaluated, "BLOCKED", evaluated.policyReason)
+                ToolOutcome("Blocked: ${evaluated.policyReason} Tell the user they need to do this themselves.", isError = true)
+            }
+            ActionTier.TIER_1_AUTO -> runAndAudit(evaluated)
+            ActionTier.TIER_2_CONFIRM -> {
+                val alwaysAsk = action.type in ALWAYS_ASK
+                if (!alwaysAsk && taskApproved) return runAndAudit(evaluated)
+
+                when (askUser(evaluated, alwaysAsk)) {
+                    ApprovalChoice.DENY -> {
+                        audit(evaluated, "DENIED", "Declined by user.")
+                        ToolOutcome("The user declined this action. Don't retry it; ask what they'd prefer.", isError = true)
+                    }
+                    ApprovalChoice.WHOLE_TASK -> {
+                        taskApproved = true
+                        runAndAudit(evaluated)
+                    }
+                    ApprovalChoice.ONCE -> runAndAudit(evaluated)
+                }
             }
         }
     }
 
-    private fun executeTier1Action(evaluated: EvaluatedAction) {
-        val action = evaluated.action
-        when (action.type) {
-            ActionType.SAVE_MEMORY -> {
-                if (action.payload.isNotBlank()) {
-                    db.addMemory(action.target.ifBlank { "ops" }, action.payload)
-                    db.recordAudit(
-                        actionType = action.type.name,
-                        tier = ActionTier.TIER_1_AUTO,
-                        target = action.target,
-                        status = "EXECUTED",
-                        detail = action.payload
-                    )
-                }
-            }
-            ActionType.READ_SCREEN -> {
-                val screenText = DelamainAccessibilityService.instance?.captureVisibleText()
-                    ?: "Accessibility service not active."
-                db.recordAudit(
-                    actionType = action.type.name,
-                    tier = ActionTier.TIER_1_AUTO,
-                    target = DelamainAccessibilityService.latestScreenPackage,
-                    status = "EXECUTED",
-                    detail = screenText.take(200)
-                )
-            }
-            else -> {
-                db.recordAudit(
-                    actionType = action.type.name,
-                    tier = ActionTier.TIER_1_AUTO,
-                    target = action.target,
-                    status = "EXECUTED",
-                    detail = "Read-only query completed."
-                )
-            }
-        }
-    }
-
-    fun approvePendingAction() {
-        val pending = _uiState.value.pendingApproval ?: return
-        _uiState.update { it.copy(pendingApproval = null, avatarState = DelamainAvatarState.IDLE) }
-
-        viewModelScope.launch(Dispatchers.IO) {
-            val action = pending.action
-            val outcome: Result<String> = when (action.type) {
-                ActionType.SEND_SMS -> bridge.sendSms(action.target, action.payload)
-                ActionType.REPLY_NOTIFICATION -> {
-                    val key = action.notificationKey
-                    if (key.isNullOrBlank()) {
-                        Result.failure(IllegalStateException("No notification reply key available."))
-                    } else {
-                        DelamainNotificationListener.sendDirectReply(app, key, action.payload)
-                    }
-                }
-                ActionType.PLACE_CALL -> bridge.placeCall(action.target)
-                ActionType.OPEN_APP -> {
-                    val openRes = bridge.openApp(action.target)
-                    if (openRes.isSuccess && action.payload.isNotBlank()) {
-                        DelamainAccessibilityService.instance?.tryPasteIntoFirstInput(action.payload)
-                    }
-                    openRes
-                }
-                ActionType.DRIVE_GROK_APP -> {
-                    val svc = DelamainAccessibilityService.instance
-                    if (svc == null) {
-                        Result.failure(
-                            IllegalStateException("Accessibility Service is inactive. Enable it in Setup → step 3 for touch & keyboard control.")
-                        )
-                    } else {
-                        val pkg = action.target.ifBlank { vault.grokAppPackage }
-                        svc.driveGrokApp(
-                            targetPackage = pkg,
-                            accountLabel = action.accountLabel,
-                            prompt = action.payload
-                        )
-                    }
-                }
-                ActionType.INSTALL_PLAY_APP -> {
-                    val svc = DelamainAccessibilityService.instance
-                    if (svc != null) {
-                        svc.installFromPlayStore(bridge, action.target)
-                    } else {
-                        bridge.openPlayStoreForApp(action.target)
-                    }
-                }
-                ActionType.UNINSTALL_APP -> {
-                    val svc = DelamainAccessibilityService.instance
-                    if (svc != null) {
-                        svc.uninstallAppWithAssist(bridge, action.target)
-                    } else {
-                        bridge.requestUninstallApp(action.target)
-                    }
-                }
-                ActionType.UI_TAP_TEXT -> {
-                    val svc = DelamainAccessibilityService.instance
-                    if (svc == null) {
-                        Result.failure(IllegalStateException("Accessibility Service is inactive."))
-                    } else if (svc.tapNodeByTextOrDesc(listOf(action.target))) {
-                        Result.success("Tapped '${action.target}' on screen.")
-                    } else {
-                        Result.failure(IllegalStateException("Could not find visible button '${action.target}' on screen."))
-                    }
-                }
-                ActionType.UI_TYPE_TEXT -> {
-                    val svc = DelamainAccessibilityService.instance
-                    if (svc == null) {
-                        Result.failure(IllegalStateException("Accessibility Service is inactive."))
-                    } else if (svc.tryPasteIntoFirstInput(action.payload)) {
-                        Result.success("Typed text into active input field.")
-                    } else {
-                        Result.failure(IllegalStateException("No editable input field found on screen."))
-                    }
-                }
-                ActionType.TRIGGER_GROK_BOT -> {
-                    val svc = DelamainAccessibilityService.instance
-                    when {
-                        vault.grokBotWebhookUrl.isNotBlank() -> {
-                            sendUserPrompt("Ask Grok Bot: ${action.payload}")
-                            Result.success("Dispatched to Grok Bot webhook.")
-                        }
-                        svc != null -> svc.driveGrokApp(vault.grokAppPackage, action.accountLabel, action.payload)
-                        else -> bridge.openApp(vault.grokAppPackage)
-                    }
-                }
-                else -> Result.failure(IllegalArgumentException("Unsupported action ${action.type}"))
-            }
-
-            val status = if (outcome.isSuccess) "APPROVED" else "FAILED"
-            val detail = outcome.getOrElse { it.message ?: "Execution failed" }
-            db.recordAudit(
-                actionType = action.type.name,
-                tier = pending.tier,
-                target = action.target,
-                status = status,
-                detail = detail
-            )
-
-            val sysMsg = ChatMessage(
-                role = "system",
-                content = "[${action.type.name}] $detail"
-            )
-            db.saveChatMessage(sysMsg)
-            refreshLocalStores()
-            _uiState.update {
-                it.copy(
-                    messages = it.messages + sysMsg,
-                    statusBanner = detail
-                )
-            }
-        }
-    }
-
-    fun denyPendingAction() {
-        val pending = _uiState.value.pendingApproval ?: return
-        db.recordAudit(
-            actionType = pending.action.type.name,
-            tier = pending.tier,
-            target = pending.action.target,
-            status = "DENIED",
-            detail = "Cancelled by user."
-        )
-        refreshLocalStores()
+    private suspend fun askUser(evaluated: EvaluatedAction, alwaysAsk: Boolean): ApprovalChoice {
+        val gate = CompletableDeferred<ApprovalChoice>()
+        approvalGate = gate
         _uiState.update {
             it.copy(
-                pendingApproval = null,
-                avatarState = DelamainAvatarState.IDLE,
-                statusBanner = "Action cancelled."
+                pendingApproval = evaluated,
+                pendingAlwaysAsk = alwaysAsk,
+                avatarState = DelamainAvatarState.APPROVAL_REQUIRED
             )
         }
+        val choice = try {
+            gate.await()
+        } finally {
+            approvalGate = null
+            _uiState.update {
+                it.copy(pendingApproval = null, avatarState = if (it.isBusy) DelamainAvatarState.THINKING else DelamainAvatarState.IDLE)
+            }
+        }
+        return choice
     }
+
+    fun approvePendingAction() { approvalGate?.complete(ApprovalChoice.ONCE) }
+    fun approveWholeTask() { approvalGate?.complete(ApprovalChoice.WHOLE_TASK) }
+    fun denyPendingAction() { approvalGate?.complete(ApprovalChoice.DENY) }
+
+    private suspend fun runAndAudit(evaluated: EvaluatedAction): ToolOutcome {
+        val outcome = execute(evaluated.action)
+        val detail = outcome.getOrElse { it.message ?: "Failed" }
+        audit(evaluated, if (outcome.isSuccess) "EXECUTED" else "FAILED", detail)
+        refreshLocalStores()
+        return ToolOutcome(detail, isError = outcome.isFailure)
+    }
+
+    private fun audit(evaluated: EvaluatedAction, status: String, detail: String) {
+        db.recordAudit(
+            actionType = evaluated.action.type.name,
+            tier = evaluated.tier,
+            target = evaluated.action.target,
+            status = status,
+            detail = detail.take(500)
+        )
+    }
+
+    private fun accessibility(): DelamainAccessibilityService =
+        DelamainAccessibilityService.instance
+            ?: throw IllegalStateException("Accessibility is off. Ask the user to enable it in Brain → step 3.")
+
+    private suspend fun execute(action: ProposedAction): Result<String> = runCatching {
+        when (action.type) {
+            ActionType.SAVE_MEMORY -> {
+                require(action.payload.isNotBlank()) { "Nothing to save." }
+                db.addMemory(action.target.ifBlank { "ops" }, action.payload)
+                "Saved to memory."
+            }
+            ActionType.READ_SCREEN -> {
+                val svc = accessibility()
+                val text = svc.captureVisibleText()
+                "App in front: ${DelamainAccessibilityService.latestScreenPackage}\n$text".ifBlank { "(screen is empty)" }
+            }
+            ActionType.READ_RECENT_SMS -> bridge.readRecentSms().ifBlank { "No SMS found (or SMS permission is off)." }
+            ActionType.READ_CALL_LOG -> bridge.readRecentCalls().ifBlank { "No calls found (or call log permission is off)." }
+            ActionType.SEND_SMS -> bridge.sendSms(action.target, action.payload).getOrThrow()
+            ActionType.REPLY_NOTIFICATION -> {
+                val key = action.notificationKey
+                require(!key.isNullOrBlank()) { "No reply key for that message." }
+                DelamainNotificationListener.sendDirectReply(app, key, action.payload).getOrThrow()
+            }
+            ActionType.PLACE_CALL -> bridge.placeCall(action.target).getOrThrow()
+            ActionType.OPEN_APP -> {
+                val opened = bridge.openApp(action.target).getOrThrow()
+                if (action.payload.isNotBlank()) {
+                    kotlinx.coroutines.delay(1200L)
+                    val typed = DelamainAccessibilityService.instance?.tryPasteIntoFirstInput(action.payload) == true
+                    if (typed) "$opened and typed the text." else "$opened, but couldn't find a text box to type into."
+                } else opened
+            }
+            ActionType.DRIVE_GROK_APP, ActionType.TRIGGER_GROK_BOT ->
+                accessibility().driveGrokApp(
+                    targetPackage = action.target.ifBlank { vault.grokAppPackage },
+                    accountLabel = action.accountLabel,
+                    prompt = action.payload
+                ).getOrThrow()
+            ActionType.INSTALL_PLAY_APP ->
+                (DelamainAccessibilityService.instance?.installFromPlayStore(bridge, action.target)
+                    ?: bridge.openPlayStoreForApp(action.target)).getOrThrow()
+            ActionType.UNINSTALL_APP ->
+                (DelamainAccessibilityService.instance?.uninstallAppWithAssist(bridge, action.target)
+                    ?: bridge.requestUninstallApp(action.target)).getOrThrow()
+            ActionType.UI_TAP_TEXT -> {
+                check(accessibility().tapNodeByTextOrDesc(listOf(action.target))) {
+                    "Couldn't find '${action.target}' on screen. Use read_screen to see what's there."
+                }
+                "Tapped '${action.target}'."
+            }
+            ActionType.UI_TYPE_TEXT -> {
+                check(accessibility().tryPasteIntoFirstInput(action.payload)) { "No text box found on screen." }
+                "Typed the text."
+            }
+            ActionType.UNKNOWN -> error("Unknown action.")
+        }
+    }
+
+    // --- Memory & housekeeping ---
 
     fun addManualMemory(category: String, content: String) {
         if (content.isBlank()) return
@@ -407,7 +351,21 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         super.onCleared()
+        stopTask()
         DelamainNotificationListener.onNewEventCallback = null
         voiceController.shutdown()
+    }
+
+    companion object {
+        private const val MAX_ATTACHMENTS = 5
+
+        /** Actions that affect other people or the phone's apps always get their own approval, even in an approved task. */
+        private val ALWAYS_ASK = setOf(
+            ActionType.SEND_SMS,
+            ActionType.REPLY_NOTIFICATION,
+            ActionType.PLACE_CALL,
+            ActionType.INSTALL_PLAY_APP,
+            ActionType.UNINSTALL_APP
+        )
     }
 }

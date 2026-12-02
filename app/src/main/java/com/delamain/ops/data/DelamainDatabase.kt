@@ -109,7 +109,8 @@ class DelamainDatabase(context: Context) :
         val values = ContentValues().apply {
             put("role", message.role)
             put("content", message.content)
-            put("active_cores", message.activeCores.joinToString(",") { it.name })
+            // The legacy "active_cores" column now stores the attachment count (no schema migration needed).
+            put("active_cores", if (message.attachmentCount > 0) "attachments=${message.attachmentCount}" else "")
             put("timestamp", message.timestamp)
         }
         return writableDatabase.insert("chat_messages", null, values)
@@ -128,16 +129,14 @@ class DelamainDatabase(context: Context) :
             limit.toString()
         ).use { cursor ->
             while (cursor.moveToNext()) {
-                val coresRaw = cursor.getString(cursor.getColumnIndexOrThrow("active_cores"))
-                val cores = coresRaw.split(",")
-                    .filter { it.isNotBlank() }
-                    .mapNotNull { runCatching { SubCore.valueOf(it) }.getOrNull() }
+                val legacyRaw = cursor.getString(cursor.getColumnIndexOrThrow("active_cores")).orEmpty()
+                val attachments = legacyRaw.removePrefix("attachments=").toIntOrNull() ?: 0
                 list.add(
                     ChatMessage(
                         id = cursor.getLong(cursor.getColumnIndexOrThrow("id")),
                         role = cursor.getString(cursor.getColumnIndexOrThrow("role")),
                         content = cursor.getString(cursor.getColumnIndexOrThrow("content")),
-                        activeCores = cores,
+                        attachmentCount = attachments,
                         timestamp = cursor.getLong(cursor.getColumnIndexOrThrow("timestamp"))
                     )
                 )

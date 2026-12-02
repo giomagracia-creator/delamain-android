@@ -6,6 +6,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -55,6 +56,14 @@ class MainActivity : ComponentActivity() {
                     vm.refreshLocalStores()
                 }
 
+                val photoPicker = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.PickMultipleVisualMedia(5)
+                ) { uris -> vm.addAttachments(uris) }
+
+                val pickPhotos = {
+                    photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
+
                 val requestPermissions = {
                     val perms = mutableListOf(
                         Manifest.permission.RECORD_AUDIO,
@@ -94,7 +103,7 @@ class MainActivity : ComponentActivity() {
                                     selectedTab = 1
                                 },
                                 icon = { Icon(Icons.Default.Memory, contentDescription = "Memory") },
-                                label = { Text("Memory & Logs") },
+                                label = { Text("Activity") },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = DelamainCyan,
                                     selectedTextColor = DelamainCyan,
@@ -107,7 +116,7 @@ class MainActivity : ComponentActivity() {
                                 selected = selectedTab == 2,
                                 onClick = { selectedTab = 2 },
                                 icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
-                                label = { Text("Setup") },
+                                label = { Text("Brain") },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = DelamainCyan,
                                     selectedTextColor = DelamainCyan,
@@ -122,11 +131,14 @@ class MainActivity : ComponentActivity() {
                     when (selectedTab) {
                         0 -> DelamainOpsScreen(
                             state = state,
-                            onSelectMode = vm::setOperationMode,
                             onSendPrompt = vm::sendUserPrompt,
+                            onPickPhotos = pickPhotos,
+                            onRemoveAttachment = vm::removeAttachment,
+                            onStopTask = vm::stopTask,
                             onToggleMic = vm::toggleVoiceInput,
                             onStopSpeaking = vm::stopSpeaking,
                             onApproveAction = vm::approvePendingAction,
+                            onApproveTask = vm::approveWholeTask,
                             onDenyAction = vm::denyPendingAction,
                             onDismissBanner = vm::dismissBanner,
                             modifier = Modifier.padding(innerPadding)

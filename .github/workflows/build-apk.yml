@@ -2,7 +2,8 @@ name: Build & Publish Delamain APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ '**' ]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -40,6 +41,7 @@ jobs:
           path: delamain-ops-latest.apk
 
       - name: Publish to GitHub Releases (latest)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest

@@ -2,68 +2,6 @@ package com.delamain.ops.data
 
 import kotlinx.serialization.Serializable
 
-enum class SubCore(
-    val displayName: String,
-    val shortCode: String,
-    val specialty: String,
-    val directModelId: String,
-    val openRouterModelId: String
-) {
-    GEMINI(
-        displayName = "Gemini",
-        shortCode = "GEM",
-        specialty = "Head of Operations lead brain, fast multimodal orchestration & planning",
-        directModelId = "gemini-2.5-flash",
-        openRouterModelId = "google/gemini-2.5-flash"
-    ),
-    DEEPSEEK(
-        displayName = "DeepSeek",
-        shortCode = "DSK",
-        specialty = "Token-optimized heavy lifting, long summarization, coding & deep reasoning",
-        directModelId = "deepseek-chat",
-        openRouterModelId = "deepseek/deepseek-chat"
-    ),
-    GROK(
-        displayName = "Grok",
-        shortCode = "GRK",
-        specialty = "Real-time news, X context & fast direct analysis",
-        directModelId = "grok-3",
-        openRouterModelId = "x-ai/grok-3"
-    ),
-    GROK_BOT(
-        displayName = "Grok Bot",
-        shortCode = "GBOT",
-        specialty = "Custom Grok bot persona, webhook, or on-device Grok app automation",
-        directModelId = "grok-3-mini",
-        openRouterModelId = "x-ai/grok-3-mini"
-    ),
-    CLAUDE(
-        displayName = "Claude",
-        shortCode = "CLD",
-        specialty = "High-nuance strategy, writing & complex architecture",
-        directModelId = "claude-sonnet-4-20250514",
-        openRouterModelId = "anthropic/claude-sonnet-4"
-    ),
-    CHATGPT(
-        displayName = "ChatGPT",
-        shortCode = "GPT",
-        specialty = "General operations, structured drafts & multimodal ops",
-        directModelId = "gpt-4o",
-        openRouterModelId = "openai/gpt-4o"
-    )
-}
-
-enum class OperationMode(val label: String) {
-    AUTO_DELEGATE("Auto-Delegate"),
-    COUNCIL("Council Consensus"),
-    DIRECT_GEMINI("Gemini Brain"),
-    DIRECT_DEEPSEEK("DeepSeek (Saver)"),
-    DIRECT_GROK("Grok"),
-    DIRECT_GROK_BOT("Grok Bot"),
-    DIRECT_CLAUDE("Claude"),
-    DIRECT_CHATGPT("ChatGPT")
-}
-
 enum class DelamainAvatarState {
     IDLE,
     LISTENING,
@@ -105,7 +43,9 @@ data class ProposedAction(
     val payload: String = "",
     val accountLabel: String = "",
     val reason: String = "",
-    val notificationKey: String? = null
+    val notificationKey: String? = null,
+    /** Claude tool_use id this action answers; empty for actions not created by a tool call. */
+    val toolUseId: String = ""
 )
 
 data class EvaluatedAction(
@@ -114,19 +54,12 @@ data class EvaluatedAction(
     val policyReason: String
 )
 
-data class SubCoreOpinion(
-    val core: SubCore,
-    val content: String,
-    val latencyMs: Long,
-    val isError: Boolean = false
-)
-
 data class ChatMessage(
     val id: Long = 0L,
     val role: String,
     val content: String,
-    val activeCores: List<SubCore> = emptyList(),
-    val councilOpinions: List<SubCoreOpinion> = emptyList(),
+    /** Number of photos the user attached to this message (images themselves are not persisted). */
+    val attachmentCount: Int = 0,
     val timestamp: Long = System.currentTimeMillis()
 )
 

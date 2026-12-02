@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
@@ -34,10 +35,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -52,13 +52,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.net.Uri
+import com.delamain.ops.data.ActionType
 import com.delamain.ops.data.ChatMessage
 import com.delamain.ops.data.DelamainAvatarState
 import com.delamain.ops.data.EvaluatedAction
-import com.delamain.ops.data.OperationMode
 import com.delamain.ops.ui.theme.DelamainAmber
 import com.delamain.ops.ui.theme.DelamainCyan
 import com.delamain.ops.ui.theme.DelamainEmerald
@@ -71,16 +74,20 @@ import com.delamain.ops.ui.theme.ObsidianSurface
 @Composable
 fun DelamainOpsScreen(
     state: DelamainUiState,
-    onSelectMode: (OperationMode) -> Unit,
     onSendPrompt: (String) -> Unit,
+    onPickPhotos: () -> Unit,
+    onRemoveAttachment: (Uri) -> Unit,
+    onStopTask: () -> Unit,
     onToggleMic: () -> Unit,
     onStopSpeaking: () -> Unit,
     onApproveAction: () -> Unit,
+    onApproveTask: () -> Unit,
     onDenyAction: () -> Unit,
     onDismissBanner: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var draft by remember { mutableStateOf("") }
+    val canSend = (draft.isNotBlank() || state.attachments.isNotEmpty()) && !state.isBusy
     val listState = rememberLazyListState()
 
     LaunchedEffect(state.messages.size) {
@@ -98,43 +105,35 @@ fun DelamainOpsScreen(
         HologramAvatar(
             avatarState = state.avatarState,
             audioAmplitude = state.audioAmplitude,
-            activeCores = state.activeCores,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 8.dp, bottom = 6.dp)
         )
 
-        // Sub-Core / Mode Selector Strip
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OperationMode.entries.forEach { mode ->
-                val selected = state.operationMode == mode
-                FilterChip(
-                    selected = selected,
-                    onClick = { onSelectMode(mode) },
-                    label = {
-                        Text(
-                            text = mode.label,
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                        )
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = DelamainCyan.copy(alpha = 0.22f),
-                        selectedLabelColor = DelamainCyan,
-                        containerColor = ObsidianSurface,
-                        labelColor = DelamainTextMuted
-                    ),
-                    border = BorderStroke(
-                        1.dp,
-                        if (selected) DelamainCyan else DelamainTextMuted.copy(alpha = 0.25f)
-                    )
+        // Live narration while Delamain works
+        AnimatedVisibility(visible = state.isBusy) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = state.liveStep ?: "Working…",
+                    color = DelamainCyan,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    modifier = Modifier.weight(1f)
                 )
+                OutlinedButton(
+                    onClick = onStopTask,
+                    border = BorderStroke(1.dp, DelamainAmber),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)
+                ) {
+                    Icon(Icons.Default.Stop, contentDescription = null, tint = DelamainAmber, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Stop", color = DelamainAmber, fontSize = 12.sp)
+                }
             }
         }
 
@@ -162,7 +161,9 @@ fun DelamainOpsScreen(
         state.pendingApproval?.let { pending ->
             ApprovalCard(
                 evaluated = pending,
+                alwaysAsk = state.pendingAlwaysAsk,
                 onApprove = onApproveAction,
+                onApproveTask = onApproveTask,
                 onDeny = onDenyAction,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -192,6 +193,26 @@ fun DelamainOpsScreen(
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
+        }
+
+        // Attached photos waiting to be sent
+        if (state.attachments.isNotEmpty()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                state.attachments.forEachIndexed { index, uri ->
+                    InputChip(
+                        selected = false,
+                        onClick = { onRemoveAttachment(uri) },
+                        label = { Text("Photo ${index + 1}", fontSize = 12.sp) },
+                        trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(14.dp)) }
+                    )
+                }
+            }
         }
 
         // Bottom Command Bar
@@ -236,19 +257,27 @@ fun DelamainOpsScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+
+                IconButton(onClick = onPickPhotos, modifier = Modifier.size(42.dp)) {
+                    Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Attach photo", tint = DelamainCyan)
+                }
+
+                Spacer(modifier = Modifier.width(4.dp))
 
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it },
                     placeholder = {
                         Text(
-                            text = "Command Delamain (SMS, calls, Claude, Grok...)",
+                            text = "Ask Delamain anything…",
                             color = DelamainTextMuted,
                             fontSize = 13.sp
                         )
                     },
-                    maxLines = 3,
+                    minLines = 1,
+                    maxLines = 6,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = DelamainCyan,
                         unfocusedBorderColor = DelamainTextMuted.copy(alpha = 0.3f),
@@ -264,23 +293,23 @@ fun DelamainOpsScreen(
 
                 IconButton(
                     onClick = {
-                        if (draft.isNotBlank()) {
+                        if (draft.isNotBlank() || state.attachments.isNotEmpty()) {
                             onSendPrompt(draft)
                             draft = ""
                         }
                     },
-                    enabled = draft.isNotBlank() && !state.isBusy,
+                    enabled = canSend,
                     modifier = Modifier
                         .size(46.dp)
                         .background(
-                            color = if (draft.isNotBlank() && !state.isBusy) DelamainCyan else ObsidianCard,
+                            color = if (canSend) DelamainCyan else ObsidianCard,
                             shape = CircleShape
                         )
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.Send,
                         contentDescription = "Send",
-                        tint = if (draft.isNotBlank() && !state.isBusy) ObsidianBg else DelamainTextMuted
+                        tint = if (canSend) ObsidianBg else DelamainTextMuted
                     )
                 }
             }
@@ -292,7 +321,6 @@ fun DelamainOpsScreen(
 private fun ChatBubble(message: ChatMessage) {
     val isUser = message.role == "user"
     val isSystem = message.role == "system"
-    var showCouncilDetails by remember { mutableStateOf(false) }
 
     Column(
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
@@ -318,12 +346,11 @@ private fun ChatBubble(message: ChatMessage) {
             modifier = Modifier.fillMaxWidth(if (isUser) 0.86f else 0.96f)
         ) {
             Column(modifier = Modifier.padding(12.dp)) {
-                if (!isUser && message.activeCores.isNotEmpty()) {
+                if (message.attachmentCount > 0) {
                     Text(
-                        text = "DELAMAIN // ${message.activeCores.joinToString(" + ") { it.displayName.uppercase() }}",
+                        text = "📎 ${message.attachmentCount} photo" + if (message.attachmentCount > 1) "s" else "",
                         color = DelamainCyan,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold
+                        style = MaterialTheme.typography.labelSmall
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                 }
@@ -334,44 +361,6 @@ private fun ChatBubble(message: ChatMessage) {
                     style = MaterialTheme.typography.bodyMedium
                 )
 
-                if (message.councilOpinions.size > 1) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = if (showCouncilDetails) "Hide Sub-Core Breakdown ▲" else "Inspect ${message.councilOpinions.size} Sub-Core Reports ▼",
-                        color = DelamainCyan,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clickable { showCouncilDetails = !showCouncilDetails }
-                    )
-                    AnimatedVisibility(visible = showCouncilDetails) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(top = 8.dp)
-                        ) {
-                            message.councilOpinions.forEach { op ->
-                                Surface(
-                                    color = ObsidianSurface,
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(modifier = Modifier.padding(8.dp)) {
-                                        Text(
-                                            text = "${op.core.displayName} (${op.latencyMs}ms)",
-                                            color = if (op.isError) DelamainAmber else DelamainCyan,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            text = op.content,
-                                            color = DelamainTextMuted,
-                                            style = MaterialTheme.typography.bodySmall
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
             }
         }
     }
@@ -380,7 +369,9 @@ private fun ChatBubble(message: ChatMessage) {
 @Composable
 private fun ApprovalCard(
     evaluated: EvaluatedAction,
+    alwaysAsk: Boolean,
     onApprove: () -> Unit,
+    onApproveTask: () -> Unit,
     onDeny: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -395,13 +386,18 @@ private fun ApprovalCard(
                 Icon(Icons.Default.Warning, contentDescription = null, tint = DelamainAmber, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "APPROVE ACTION: ${evaluated.action.type.name}",
+                    text = "OK to ${describeAction(evaluated)}?",
                     color = DelamainAmber,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
                 )
             }
             Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = if (alwaysAsk) "Sends, calls and installs always ask." else "\"Whole task\" lets me tap and type freely until this request is done.",
+                color = DelamainTextMuted,
+                style = MaterialTheme.typography.labelSmall
+            )
             Text(
                 text = "Target: ${evaluated.action.target}",
                 color = DelamainTextPrimary,
@@ -428,7 +424,16 @@ private fun ApprovalCard(
                 ) {
                     Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Approve", fontWeight = FontWeight.Bold)
+                    Text(if (alwaysAsk) "Approve" else "Just this", fontWeight = FontWeight.Bold)
+                }
+                if (!alwaysAsk) {
+                    Button(
+                        onClick = onApproveTask,
+                        colors = ButtonDefaults.buttonColors(containerColor = DelamainCyan, contentColor = ObsidianBg),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Whole task", fontWeight = FontWeight.Bold)
+                    }
                 }
                 OutlinedButton(
                     onClick = onDeny,
@@ -441,5 +446,21 @@ private fun ApprovalCard(
                 }
             }
         }
+    }
+}
+
+private fun describeAction(evaluated: EvaluatedAction): String {
+    val a = evaluated.action
+    return when (a.type) {
+        ActionType.SEND_SMS -> "text ${a.target}"
+        ActionType.REPLY_NOTIFICATION -> "reply to ${a.target}"
+        ActionType.PLACE_CALL -> "call ${a.target}"
+        ActionType.OPEN_APP -> "open ${a.target}"
+        ActionType.UI_TAP_TEXT -> "tap \"${a.target}\""
+        ActionType.UI_TYPE_TEXT -> "type on screen"
+        ActionType.DRIVE_GROK_APP, ActionType.TRIGGER_GROK_BOT -> "ask Grok"
+        ActionType.INSTALL_PLAY_APP -> "install ${a.target}"
+        ActionType.UNINSTALL_APP -> "uninstall ${a.target}"
+        else -> a.type.name.lowercase().replace('_', ' ')
     }
 }
