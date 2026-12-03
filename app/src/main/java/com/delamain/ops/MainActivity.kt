@@ -145,6 +145,7 @@ class MainActivity : ComponentActivity() {
                         2 -> SettingsScreen(
                             onRequestCorePermissions = requestPermissions,
                             onClearChat = vm::clearChat,
+                            onTestVoice = vm::testVoice,
                             modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding).imePadding()
                         )
                     }

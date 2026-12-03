@@ -77,6 +77,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
     private val voiceController = VoiceController(
         context = application,
+        voiceStyle = { vault.voiceStyle },
         onRmsChanged = { amp -> _uiState.update { it.copy(audioAmplitude = amp) } },
         onListeningStateChanged = { listening ->
             _uiState.update { it.copy(avatarState = if (listening) DelamainAvatarState.LISTENING else restingAvatar(it)) }
@@ -122,6 +123,9 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun stopSpeaking() = voiceController.stopSpeaking()
+
+    /** Plays a short sample so you can hear the selected voice from the Brain tab. */
+    fun testVoice() = voiceController.speak("Hi! I'm Del, your little robot helper. Beep boop, ready when you are!")
 
     fun dismissBanner() = _uiState.update { it.copy(statusBanner = null) }
 

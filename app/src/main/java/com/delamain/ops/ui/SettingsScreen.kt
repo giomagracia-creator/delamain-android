@@ -60,6 +60,7 @@ import com.delamain.ops.ui.theme.ObsidianSurface
 fun SettingsScreen(
     onRequestCorePermissions: () -> Unit,
     onClearChat: () -> Unit,
+    onTestVoice: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -70,6 +71,7 @@ fun SettingsScreen(
     var grokAppPackage by remember { mutableStateOf(vault.grokAppPackage) }
     var grokAccounts by remember { mutableStateOf(vault.grokAccountsCsv) }
     var autoSpeak by remember { mutableStateOf(vault.voiceAutoSpeak) }
+    var voiceStyle by remember { mutableStateOf(vault.voiceStyle) }
     var blockedPackages by remember { mutableStateOf(vault.blockedPackagesCsv) }
     var savedNotice by remember { mutableStateOf(false) }
 
@@ -175,6 +177,30 @@ fun SettingsScreen(
 
         item {
             SectionCard(title = "VOICE") {
+                Text("Del's voice", color = DelamainTextPrimary, fontWeight = FontWeight.SemiBold)
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    listOf("chibi" to "Chibi robot", "natural" to "Natural").forEach { (id, label) ->
+                        FilterChip(
+                            selected = voiceStyle == id,
+                            onClick = {
+                                voiceStyle = id
+                                vault.voiceStyle = id
+                            },
+                            label = { Text(label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = DelamainCyan.copy(alpha = 0.22f),
+                                selectedLabelColor = DelamainCyan,
+                                containerColor = ObsidianSurface
+                            )
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    OutlinedButton(onClick = onTestVoice, border = BorderStroke(1.dp, DelamainCyan)) {
+                        Text("▶ Test", color = DelamainCyan)
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()

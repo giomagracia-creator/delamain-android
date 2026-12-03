@@ -15,6 +15,8 @@ import java.util.UUID
 
 class VoiceController(
     private val context: Context,
+    /** "chibi" (cute robot, default) or "natural". Read each time Del speaks. */
+    private val voiceStyle: () -> String = { "chibi" },
     private val onRmsChanged: (Float) -> Unit,
     private val onListeningStateChanged: (Boolean) -> Unit,
     private val onSpeakingStateChanged: (Boolean) -> Unit,
@@ -34,15 +36,19 @@ class VoiceController(
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
-            tts?.language = Locale.UK // Refined British cadence fitting Delamain
-            tts?.setPitch(0.92f)
-            tts?.setSpeechRate(1.04f)
+            tts?.language = Locale.US
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
+                    // Chibi speech is rendered to a file first; it "starts" when the robot audio plays.
+                    if (utteranceId?.startsWith(SYNTH_PREFIX) == true) return
                     mainHandler.post { onSpeakingStateChanged(true) }
                 }
 
                 override fun onDone(utteranceId: String?) {
+                    if (utteranceId?.startsWith(SYNTH_PREFIX) == true) {
+                        if (utteranceId == pendingSynthId) playRobotFile()
+                        return
+                    }
                     mainHandler.post {
                         onSpeakingStateChanged(false)
                         onRmsChanged(0f)
@@ -142,17 +148,62 @@ class VoiceController(
         }
     }
 
+    // ---- Speaking ----
+
+    @Volatile private var pendingSynthId: String? = null
+    @Volatile private var robotPlayer: RobotVoicePlayer? = null
+    private val synthFile by lazy { java.io.File(context.cacheDir, "del_voice.wav") }
+
     fun speak(text: String) {
         if (!ttsReady || text.isBlank()) return
+        stopSpeaking()
         val clean = text
             .replace(Regex("[*_`#>]"), "")
+            .replace(Regex("[\\p{So}\\p{Cn}]"), "") // drop emoji so they aren't read aloud
             .take(1200)
-        tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString())
+
+        if (voiceStyle() == "natural") {
+            tts?.setPitch(1.0f)
+            tts?.setSpeechRate(1.04f)
+            tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString())
+            return
+        }
+
+        // Chibi robot: a high, quick voice rendered to a file, then robot-filtered and played.
+        tts?.setPitch(1.75f)
+        tts?.setSpeechRate(1.12f)
+        val id = SYNTH_PREFIX + UUID.randomUUID()
+        pendingSynthId = id
+        mainHandler.post { onSpeakingStateChanged(true) }
+        val result = tts?.synthesizeToFile(clean, Bundle(), synthFile, id)
+        if (result != TextToSpeech.SUCCESS) {
+            pendingSynthId = null
+            mainHandler.post { onSpeakingStateChanged(false) }
+        }
+    }
+
+    private fun playRobotFile() {
+        pendingSynthId = null
+        val player = RobotVoicePlayer(
+            onLevel = { level -> mainHandler.post { onRmsChanged(level) } },
+            onFinished = {
+                mainHandler.post {
+                    onSpeakingStateChanged(false)
+                    onRmsChanged(0f)
+                }
+            }
+        )
+        robotPlayer = player
+        player.play(synthFile)
     }
 
     fun stopSpeaking() {
+        pendingSynthId = null
         tts?.stop()
+        robotPlayer?.stop()
+        robotPlayer = null
         onSpeakingStateChanged(false)
+        onRmsChanged(0f)
     }
 
     fun shutdown() {
@@ -160,8 +211,13 @@ class VoiceController(
             speechRecognizer?.destroy()
             speechRecognizer = null
         }
+        robotPlayer?.stop()
         tts?.stop()
         tts?.shutdown()
         tts = null
+    }
+
+    companion object {
+        private const val SYNTH_PREFIX = "del-synth-"
     }
 }
