@@ -32,6 +32,9 @@ data class ClaudeTurn(
     val rawAssistantContent: JsonArray
 )
 
+/** The outcome of one tool call, sent back to Claude. */
+data class ToolResult(val id: String, val output: String, val isError: Boolean, val image: ImageAttachment?)
+
 /** A base64 image to send to Claude. */
 data class ImageAttachment(val mediaType: String, val base64Data: String)
 
@@ -147,8 +150,6 @@ class ClaudeClient {
             put("role", "assistant")
             put("content", text)
         }
-
-        data class ToolResult(val id: String, val output: String, val isError: Boolean, val image: ImageAttachment?)
 
         fun toolResults(results: List<ToolResult>): JsonObject = buildJsonObject {
             put("role", "user")

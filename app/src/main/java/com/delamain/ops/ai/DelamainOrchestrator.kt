@@ -73,7 +73,7 @@ class DelamainOrchestrator(
                 } else {
                     handler.handle(action)
                 }
-                ClaudeClient.ToolResult(call.id, outcome.output, outcome.isError, outcome.image)
+                ToolResult(call.id, outcome.output, outcome.isError, outcome.image)
             }
             pruneOldScreenshots(conversation)
             conversation.add(ClaudeClient.toolResults(results))
