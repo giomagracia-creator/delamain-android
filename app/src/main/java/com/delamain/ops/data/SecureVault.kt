@@ -60,6 +60,11 @@ class SecureVault(context: Context) {
         get() = prefs.getString(KEY_VOICE_STYLE, "boy").orEmpty().ifBlank { "boy" }
         set(value) = prefs.edit().putString(KEY_VOICE_STYLE, value).apply()
 
+    /** Listen for "Hey Del" while Del is working on a task. */
+    var wakeWordWhileWorking: Boolean
+        get() = prefs.getBoolean(KEY_WAKE_WORD, true)
+        set(value) = prefs.edit().putBoolean(KEY_WAKE_WORD, value).apply()
+
     /** Extra app package names Delamain must never look at or touch (comma or newline separated). */
     var blockedPackagesCsv: String
         get() = prefs.getString(KEY_BLOCKED_PACKAGES, "").orEmpty()
@@ -92,6 +97,7 @@ class SecureVault(context: Context) {
         private const val KEY_AUTO_SPEAK = "voice_auto_speak"
         private const val KEY_BLOCKED_PACKAGES = "blocked_packages_csv"
         private const val KEY_VOICE_STYLE = "voice_style_v2"
+        private const val KEY_WAKE_WORD = "wake_word_while_working"
 
         private val LEGACY_KEYS = listOf(
             "direct_gemini_key", "direct_deepseek_key", "direct_xai_key", "direct_openai_key",

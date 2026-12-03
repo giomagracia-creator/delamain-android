@@ -88,18 +88,33 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         },
         onSpeakingStateChanged = { speaking ->
             _uiState.update { it.copy(avatarState = if (speaking) DelamainAvatarState.SPEAKING else restingAvatar(it)) }
-            if (!speaking) continueLiveConversation()
+            if (!speaking) {
+                continueLiveConversation()
+                continueWakeListening()
+            }
         },
-        onPartialTranscript = { partial -> _uiState.update { it.copy(partialTranscript = partial.take(200)) } },
+        onPartialTranscript = { partial ->
+            // While waiting for "Hey Del" during a task, only show what's heard once the wake word is in it.
+            if (!wakeMode() || awaitingCommand || WAKE_WORD.containsMatchIn(partial)) {
+                _uiState.update { it.copy(partialTranscript = partial.take(200)) }
+            }
+        },
         onFinalTranscript = { finalText ->
-            silentTurns = 0
             _uiState.update { it.copy(partialTranscript = "") }
-            sendUserPrompt(finalText)
+            if (wakeMode()) {
+                handleWakeTranscript(finalText)
+            } else {
+                silentTurns = 0
+                sendUserPrompt(finalText)
+            }
         },
         onVoiceError = { err -> _uiState.update { it.copy(statusBanner = err) } },
         onNothingHeard = {
             _uiState.update { it.copy(partialTranscript = "") }
-            if (_uiState.value.liveConversation) {
+            if (wakeMode()) {
+                awaitingCommand = false
+                continueWakeListening()
+            } else if (_uiState.value.liveConversation) {
                 silentTurns++
                 if (silentTurns >= 2) endLiveConversation("I'll stop listening for now. Tap the mic to talk again.")
                 else continueLiveConversation()
@@ -188,6 +203,47 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         voiceController.stopSpeaking()
     }
 
+    // ---- "Hey Del" while working ----
+
+    @Volatile private var awaitingCommand = false
+
+    /** Listening for the wake word happens only while Del is busy with a task (and the setting is on). */
+    private fun wakeMode() = _uiState.value.isBusy && vault.wakeWordWhileWorking
+
+    /** Listens again for "Hey Del" between Del's own spoken lines, so it never hears itself. */
+    private fun continueWakeListening() {
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(400)
+            if (wakeMode() && !voiceController.speakingNow && !voiceController.listeningNow) {
+                voiceController.startListening(quiet = true)
+            }
+        }
+    }
+
+    private fun handleWakeTranscript(heard: String) {
+        val text = heard.trim()
+        if (awaitingCommand) {
+            awaitingCommand = false
+            if (text.isNotBlank()) sendUserPrompt(text)
+            continueWakeListening()
+            return
+        }
+        val match = WAKE_WORD.find(text)
+        if (match == null) {
+            continueWakeListening() // not for Del
+            return
+        }
+        val rest = text.substring(match.range.last + 1).trim().trimStart(',', '.', '!', '?', ' ')
+        if (rest.isBlank()) {
+            awaitingCommand = true
+            voiceController.say("Yes?", com.delamain.ops.data.DelEmotion.CURIOUS)
+        } else {
+            voiceController.say("Got it!", com.delamain.ops.data.DelEmotion.HAPPY)
+            sendUserPrompt(rest)
+            continueWakeListening()
+        }
+    }
+
     /** In live mode, start listening again once Del is idle and quiet. */
     private fun continueLiveConversation() {
         viewModelScope.launch {
@@ -247,22 +303,44 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
     fun removeAttachment(uri: Uri) = _uiState.update { it.copy(attachments = it.attachments - uri) }
 
-    fun sendUserPrompt(rawText: String) {
+    /** Details the user adds while a task is running; handed to Claude at its next step. */
+    private val midTaskNotes = java.util.concurrent.ConcurrentLinkedQueue<String>()
+
+    private fun drainMidTaskNotes(): List<String> = generateSequence { midTaskNotes.poll() }.toList()
+
+    fun sendUserPrompt(rawText: String) = sendUserPrompt(rawText, showInChat = true)
+
+    private fun sendUserPrompt(rawText: String, showInChat: Boolean) {
         val text = rawText.trim()
         val attachmentUris = _uiState.value.attachments
-        if ((text.isBlank() && attachmentUris.isEmpty()) || _uiState.value.isBusy) return
+        if (text.isBlank() && attachmentUris.isEmpty()) return
+        if (_uiState.value.isBusy) {
+            // Del is mid-task: don't start a new one, pass this along to the running task instead.
+            if (text.isBlank()) return
+            if (Regex("^(stop|cancel|never ?mind|hold on|wait)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
+                stopTask()
+                return
+            }
+            val note = ChatMessage(role = "user", content = text)
+            db.saveChatMessage(note)
+            _uiState.update { it.copy(messages = it.messages + note, liveStep = "Got it, adding that…") }
+            midTaskNotes.add(text)
+            userTurnText = "$userTurnText\n$text"
+            return
+        }
 
         val userMsg = ChatMessage(role = "user", content = text, attachmentCount = attachmentUris.size)
-        db.saveChatMessage(userMsg)
+        if (showInChat) db.saveChatMessage(userMsg)
         taskApproved = false
         userTurnText = text
         turnDrafts.clear()
         narrated.clear()
+        midTaskNotes.clear()
         voiceController.stopSpeaking()
         com.delamain.ops.bridge.OverlayBus.lastActivityAt.value = System.currentTimeMillis()
         _uiState.update {
             it.copy(
-                messages = it.messages + userMsg,
+                messages = if (showInChat) it.messages + userMsg else it.messages,
                 attachments = emptyList(),
                 isBusy = true,
                 avatarState = DelamainAvatarState.THINKING,
@@ -272,6 +350,8 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             )
         }
 
+        awaitingCommand = false
+        continueWakeListening()
         currentTask = viewModelScope.launch(Dispatchers.IO) {
             var actions = ""
             val reply = try {
@@ -281,6 +361,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                     images = images,
                     recentPhoneDigest = bridge.buildLiveDeviceSnapshot(),
                     handler = ActionHandler { action -> handleAction(action) },
+                    takeUserNotes = { drainMidTaskNotes() },
                     onProgress = { line ->
                         _uiState.update { it.copy(liveStep = line.lineSequence().firstOrNull()?.take(140)) }
                         // Talk while working: each step's line is spoken as it arrives; actions don't wait for it.
@@ -309,6 +390,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             db.saveChatMessage(replyMsg)
             refreshLocalStores()
             val failed = reply.startsWith("⚠️") || reply == "Stopped."
+            if (voiceController.listeningNow && !_uiState.value.liveConversation) voiceController.stopListening()
             _uiState.update {
                 it.copy(
                     messages = it.messages + replyMsg,
@@ -332,6 +414,11 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                 continueLiveConversation()
             }
             narrated.clear()
+            // Anything added after Del's last step becomes the next request automatically.
+            val leftover = drainMidTaskNotes()
+            if (leftover.isNotEmpty()) {
+                viewModelScope.launch(Dispatchers.Main) { sendUserPrompt(leftover.joinToString("\n"), showInChat = false) }
+            }
             // Celebrate (or look puzzled) for a moment, then relax.
             viewModelScope.launch {
                 kotlinx.coroutines.delay(2600L)
@@ -618,6 +705,12 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         private const val MAX_ATTACHMENTS = 5
 
         /** Actions that affect other people or the phone's apps always get their own approval, even in an approved task. */
+        /** "Del", "Hey Del", and the ways speech recognition tends to hear it. */
+        private val WAKE_WORD = Regex(
+            "^(?:(?:hey|hi|okay|ok|yo|hello)[ ,]+)?(?:del|dell|delle|dale|dal|dahl|delamain)\\b",
+            RegexOption.IGNORE_CASE
+        )
+
         private val GO_AHEAD = Regex(
             "\\b(send|sent it|go ahead|yes|yep|yeah|do it|ok|okay|approve|approved|looks good|sounds good|perfect|confirm)\\b",
             RegexOption.IGNORE_CASE

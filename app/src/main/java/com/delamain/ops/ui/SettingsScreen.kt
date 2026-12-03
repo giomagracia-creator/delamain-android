@@ -72,6 +72,7 @@ fun SettingsScreen(
     var grokAccounts by remember { mutableStateOf(vault.grokAccountsCsv) }
     var autoSpeak by remember { mutableStateOf(vault.voiceAutoSpeak) }
     var voiceStyle by remember { mutableStateOf(vault.voiceStyle) }
+    var wakeWord by remember { mutableStateOf(vault.wakeWordWhileWorking) }
     var blockedPackages by remember { mutableStateOf(vault.blockedPackagesCsv) }
     var savedNotice by remember { mutableStateOf(false) }
 
@@ -203,6 +204,27 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("▶ Test Del's voice", color = DelamainCyan)
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("\"Hey Del\" while working", color = DelamainTextPrimary)
+                        Text(
+                            "While a task runs, say \"Hey Del, …\" to add details or \"Hey Del, stop\". Your phone may beep each time the mic re-arms.",
+                            color = DelamainTextMuted,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Switch(
+                        checked = wakeWord,
+                        onCheckedChange = {
+                            wakeWord = it
+                            vault.wakeWordWhileWorking = it
+                        }
+                    )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(

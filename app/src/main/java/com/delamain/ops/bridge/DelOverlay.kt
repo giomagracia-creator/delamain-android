@@ -91,10 +91,13 @@ class DelOverlay(private val service: AccessibilityService) {
         COLLAPSED_FLAGS,
         PixelFormat.TRANSLUCENT
     ).apply {
-        gravity = Gravity.TOP or Gravity.START
-        x = 24
-        y = 420
+        // Anchored to the bottom-right corner, in easy one-handed thumb reach. x/y count from the right/bottom.
+        gravity = Gravity.BOTTOM or Gravity.END
+        x = dp(12)
+        y = dp(110)
     }
+
+    private fun dp(v: Int): Int = (v * service.resources.displayMetrics.density).toInt()
 
     fun start() {
         owner.start()
@@ -153,8 +156,20 @@ class DelOverlay(private val service: AccessibilityService) {
 
     private fun moveBy(dx: Float, dy: Float) {
         val v = view ?: return
-        params.x = (params.x + dx.toInt()).coerceAtLeast(0)
-        params.y = (params.y + dy.toInt()).coerceAtLeast(0)
+        val metrics = service.resources.displayMetrics
+        // Gravity is bottom-right, so dragging right/down means smaller x/y.
+        params.x = (params.x - dx.toInt()).coerceIn(0, (metrics.widthPixels - v.width).coerceAtLeast(0))
+        // Keep Del in the lower part of the screen, where a thumb can reach.
+        params.y = (params.y - dy.toInt()).coerceIn(dp(16), (metrics.heightPixels * 0.6f).toInt())
+        runCatching { wm.updateViewLayout(v, params) }
+    }
+
+    /** After a drag, slide to whichever side edge is closer. */
+    private fun snapToEdge() {
+        val v = view ?: return
+        val width = service.resources.displayMetrics.widthPixels
+        val centerFromRight = params.x + v.width / 2
+        params.x = if (centerFromRight < width / 2) dp(12) else (width - v.width - dp(12)).coerceAtLeast(0)
         runCatching { wm.updateViewLayout(v, params) }
     }
 
@@ -172,7 +187,7 @@ class DelOverlay(private val service: AccessibilityService) {
         val isOpen by expanded
         val tint = moodColor(st.mood)
         val dragModifier = Modifier.pointerInput(Unit) {
-            detectDragGestures { change, drag ->
+            detectDragGestures(onDragEnd = { if (!expanded.value) snapToEdge() }) { change, drag ->
                 change.consume()
                 moveBy(drag.x, drag.y)
             }
@@ -180,6 +195,22 @@ class DelOverlay(private val service: AccessibilityService) {
 
         if (!isOpen) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = dragModifier) {
+                val line = st.partialTranscript.ifBlank { st.liveStep.orEmpty() }
+                AnimatedVisibility(visible = line.isNotBlank()) {
+                    Text(
+                        text = line,
+                        color = Color(0xFFEAF6FF),
+                        fontSize = 12.sp,
+                        maxLines = 2,
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .widthIn(max = 220.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xE6111726))
+                            .border(1.dp, tint.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -190,22 +221,6 @@ class DelOverlay(private val service: AccessibilityService) {
                         .clickable { setExpanded(true) }
                 ) {
                     DelMascot(state = st.mood, emotion = st.emotion, audioAmplitude = st.amplitude, modifier = Modifier.size(66.dp))
-                }
-                val line = st.partialTranscript.ifBlank { st.liveStep.orEmpty() }
-                AnimatedVisibility(visible = line.isNotBlank()) {
-                    Text(
-                        text = line,
-                        color = Color(0xFFEAF6FF),
-                        fontSize = 12.sp,
-                        maxLines = 2,
-                        modifier = Modifier
-                            .padding(start = 6.dp)
-                            .widthIn(max = 220.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xE6111726))
-                            .border(1.dp, tint.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
                 }
             }
         } else {
@@ -301,7 +316,7 @@ class DelOverlay(private val service: AccessibilityService) {
                 IconChip(if (st.liveConversation) Icons.Default.Stop else Icons.Default.Mic, "Talk") {
                     OverlayBus.commands.tryEmit(OverlayCommand.ToggleMic)
                 }
-                IconChip(Icons.AutoMirrored.Filled.Send, "Send", enabled = draft.isNotBlank() && !st.isBusy) {
+                IconChip(Icons.AutoMirrored.Filled.Send, "Send", enabled = draft.isNotBlank()) {
                     OverlayBus.commands.tryEmit(OverlayCommand.SendText(draft))
                     draft = ""
                 }

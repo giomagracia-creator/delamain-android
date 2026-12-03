@@ -175,7 +175,7 @@ class ClaudeClient {
             put("content", text)
         }
 
-        fun toolResults(results: List<ToolResult>): JsonObject = buildJsonObject {
+        fun toolResults(results: List<ToolResult>, userNotes: List<String> = emptyList()): JsonObject = buildJsonObject {
             put("role", "user")
             put("content", buildJsonArray {
                 results.forEach { r ->
@@ -204,6 +204,13 @@ class ClaudeClient {
                             }
                         })
                         if (flagError) put("is_error", true)
+                    })
+                }
+                if (userNotes.isNotEmpty()) {
+                    add(buildJsonObject {
+                        put("type", "text")
+                        put("text", "The user just added, while you were working: " + userNotes.joinToString(" / ") +
+                            "\nTake this into account from your next step on.")
                     })
                 }
             })

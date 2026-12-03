@@ -110,7 +110,8 @@ fun DelamainOpsScreen(
     modifier: Modifier = Modifier
 ) {
     var draft by remember { mutableStateOf("") }
-    val canSend = (draft.isNotBlank() || state.attachments.isNotEmpty()) && !state.isBusy
+    // While Del is working you can still send: it's passed to the running task as extra detail.
+    val canSend = draft.isNotBlank() || (state.attachments.isNotEmpty() && !state.isBusy)
     val listState = rememberLazyListState()
     val keyboardOpen = WindowInsets.isImeVisible
     val mood = state.avatarState
@@ -375,7 +376,7 @@ private fun InputPill(
         TextField(
             value = draft,
             onValueChange = onDraftChange,
-            placeholder = { Text(if (live) "Live chat on — just talk" else "Ask Del anything…", color = DelamainTextMuted, fontSize = 15.sp) },
+            placeholder = { Text(if (live) "Live chat on — just talk" else "Ask Del anything…", color = DelamainTextMuted, fontSize = 15.sp, maxLines = 1) },
             minLines = 1,
             maxLines = 6,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),

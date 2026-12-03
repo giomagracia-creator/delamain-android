@@ -66,9 +66,13 @@ class VoiceController(
         }
     }
 
-    fun startListening() {
+    /**
+     * @param quiet background listening for the wake word: don't stop Del's speech or flag the UI as "listening".
+     */
+    fun startListening(quiet: Boolean = false) {
         mainHandler.post {
             try {
+                quietListening = quiet
                 startListeningOnMain()
             } catch (e: Exception) {
                 runCatching { speechRecognizer?.destroy() }
@@ -86,12 +90,15 @@ class VoiceController(
      * constructor callback must be reached through this helper.
      */
     private fun emitLevel(level: Float) {
+        if (quietListening) return // background wake-word listening shouldn't animate Del's mouth
         this.onRmsChanged.invoke(if (level.isNaN()) 0f else level)
     }
 
+    @Volatile private var quietListening = false
+
     private fun startListeningOnMain() {
         run {
-            stopSpeaking()
+            if (!quietListening) stopSpeaking()
             if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO)
                 != android.content.pm.PackageManager.PERMISSION_GRANTED
             ) {
@@ -106,7 +113,7 @@ class VoiceController(
             speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
                 setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
-                        onListeningStateChanged(true)
+                        if (!quietListening) onListeningStateChanged(true)
                     }
 
                     override fun onBeginningOfSpeech() = Unit

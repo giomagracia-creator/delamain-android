@@ -36,7 +36,9 @@ class DelamainOrchestrator(
         images: List<ImageAttachment>,
         recentPhoneDigest: String,
         handler: ActionHandler,
-        onProgress: (String) -> Unit
+        onProgress: (String) -> Unit,
+        /** Extra things the user said or typed while Del was working; drained each step. */
+        takeUserNotes: () -> List<String> = { emptyList() }
     ): TurnResult {
         val system = buildSystemPrompt(buildSharedContext(recentPhoneDigest))
         val (history, lastNote) = buildHistory()
@@ -82,7 +84,7 @@ class DelamainOrchestrator(
                 actionLog.add("${if (outcome.isError) "✗" else "✓"} ${call.name}: $firstLine")
                 ToolResult(call.id, outcome.output, outcome.isError, outcome.image)
             }
-            conversation.add(ClaudeClient.toolResults(results))
+            conversation.add(ClaudeClient.toolResults(results, takeUserNotes()))
         }
 
         spoken.add("I stopped after $MAX_STEPS steps so I don't run away with your phone. Tell me to continue if you want me to keep going.")
