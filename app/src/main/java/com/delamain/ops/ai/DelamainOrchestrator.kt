@@ -4,10 +4,15 @@ import com.delamain.ops.data.ChatMessage
 import com.delamain.ops.data.DelamainDatabase
 import com.delamain.ops.data.ProposedAction
 import com.delamain.ops.data.SecureVault
+import com.delamain.ops.ai.ClaudeClient.Companion.str
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /** Result of carrying out one tool call, reported back to Claude. */
-data class ToolOutcome(val output: String, val isError: Boolean = false)
+data class ToolOutcome(val output: String, val isError: Boolean = false, val image: ImageAttachment? = null)
 
 /** Runs (or refuses, or asks the user about) one action Claude proposed. */
 fun interface ActionHandler {
@@ -68,13 +73,55 @@ class DelamainOrchestrator(
                 } else {
                     handler.handle(action)
                 }
-                Triple(call.id, outcome.output, outcome.isError)
+                ClaudeClient.ToolResult(call.id, outcome.output, outcome.isError, outcome.image)
             }
+            pruneOldScreenshots(conversation)
             conversation.add(ClaudeClient.toolResults(results))
         }
 
         spoken.add("I stopped after $MAX_STEPS steps so I don't run away with your phone. Tell me to continue if you want me to keep going.")
         return TurnResult(spoken.joinToString("\n\n"), MAX_STEPS)
+    }
+
+    /**
+     * Screenshots are large. Keep only the most recent ones in the running conversation;
+     * older ones are replaced with a short note so cost and latency stay flat on long tasks.
+     */
+    private fun pruneOldScreenshots(conversation: MutableList<JsonObject>) {
+        var kept = 0
+        for (i in conversation.indices.reversed()) {
+            val msg = conversation[i]
+            val content = msg["content"] as? JsonArray ?: continue
+            val hasToolImage = content.any { block ->
+                (block as? JsonObject)?.get("content")?.let { inner ->
+                    (inner as? JsonArray)?.any { (it as? JsonObject)?.str("type") == "image" } == true
+                } == true
+            }
+            if (!hasToolImage) continue
+            kept++
+            if (kept <= KEEP_SCREENSHOTS - 1) continue // the new result about to be added is the newest
+            conversation[i] = buildJsonObject {
+                msg.forEach { (k, v) -> if (k != "content") put(k, v) }
+                put("content", buildJsonArray {
+                    content.forEach { block ->
+                        val obj = block as? JsonObject
+                        val inner = obj?.get("content") as? JsonArray
+                        if (obj != null && inner != null) {
+                            add(buildJsonObject {
+                                obj.forEach { (k, v) -> if (k != "content") put(k, v) }
+                                put("content", buildJsonArray {
+                                    inner.forEach { piece ->
+                                        if ((piece as? JsonObject)?.str("type") == "image") {
+                                            add(buildJsonObject { put("type", "text"); put("text", "[older screenshot removed]") })
+                                        } else add(piece)
+                                    }
+                                })
+                            })
+                        } else add(block)
+                    }
+                })
+            }
+        }
     }
 
     /**
@@ -134,6 +181,11 @@ class DelamainOrchestrator(
 
         How you work:
         - Use your tools to act on the phone. Do the task step by step; after each tool result, decide the next step.
+        - To work inside any app: look_at_screen, then tap_element using the [number] from the element list
+          (or tap_point with screenshot coordinates when something has no number), type_text, scroll, press_button.
+          After every action you automatically get a fresh look at the screen — check it worked before moving on.
+          Element numbers change after every look; only use numbers from the latest one.
+        - If something isn't visible, scroll before giving up. If a screen is loading, use wait.
         - Before each action, say in one short line what you're doing (the user watches you work).
         - The user may attach photos; look at them carefully and use them.
         - Other AI apps on the phone (Grok, ChatGPT, Gemini, Claude) are tools you can drive with your screen tools; you are the brain.
@@ -147,7 +199,8 @@ class DelamainOrchestrator(
     """.trimIndent()
 
     companion object {
-        const val MAX_STEPS = 15
+        const val MAX_STEPS = 30
+        private const val KEEP_SCREENSHOTS = 3
         private const val HISTORY_LIMIT = 12
     }
 }

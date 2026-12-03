@@ -67,6 +67,7 @@ fun SettingsScreen(
     var grokAppPackage by remember { mutableStateOf(vault.grokAppPackage) }
     var grokAccounts by remember { mutableStateOf(vault.grokAccountsCsv) }
     var autoSpeak by remember { mutableStateOf(vault.voiceAutoSpeak) }
+    var blockedPackages by remember { mutableStateOf(vault.blockedPackagesCsv) }
     var savedNotice by remember { mutableStateOf(false) }
 
     LazyColumn(
@@ -151,6 +152,25 @@ fun SettingsScreen(
         }
 
         item {
+            SectionCard(title = "OFF-LIMITS APPS") {
+                Text(
+                    text = "Delamain never looks at or touches banking, payment, crypto, password-manager or authenticator apps. Add any other app's package name here (one per line or comma-separated).",
+                    color = DelamainTextMuted,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = blockedPackages,
+                    onValueChange = { blockedPackages = it; savedNotice = false },
+                    label = { Text("Extra blocked packages") },
+                    placeholder = { Text("com.example.myhealthapp") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        item {
             SectionCard(title = "VOICE") {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -182,6 +202,8 @@ fun SettingsScreen(
                     vault.claudeModel = claudeModel
                     vault.grokAppPackage = grokAppPackage
                     vault.grokAccountsCsv = grokAccounts
+                    vault.blockedPackagesCsv = blockedPackages
+                    com.delamain.ops.bridge.PolicyEngine.userBlockedPackages = vault.blockedPackages
                     savedNotice = true
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = DelamainCyan, contentColor = ObsidianBg),

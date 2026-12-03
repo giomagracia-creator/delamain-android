@@ -15,7 +15,7 @@ import kotlinx.serialization.json.put
  */
 object DelamainTools {
 
-    private data class Param(val name: String, val description: String, val required: Boolean = true)
+    private data class Param(val name: String, val description: String, val required: Boolean = true, val type: String = "string")
 
     private data class ToolSpec(
         val name: String,
@@ -36,10 +36,71 @@ object DelamainTools {
         ) { ProposedAction(type = ActionType.SAVE_MEMORY, target = it.str("category"), payload = it.str("content")) },
 
         ToolSpec(
-            "read_screen", ActionType.READ_SCREEN,
-            "Read the text currently visible on the phone screen and which app is in front.",
+            "look_at_screen", ActionType.LOOK_AT_SCREEN,
+            "Take a screenshot of the phone and get a numbered list of on-screen elements with their positions. Do this before acting in an app.",
             emptyList()
-        ) { ProposedAction(type = ActionType.READ_SCREEN, target = "active_window") },
+        ) { ProposedAction(type = ActionType.LOOK_AT_SCREEN, target = "screen") },
+
+        ToolSpec(
+            "tap_element", ActionType.UI_TAP_ELEMENT,
+            "Tap an element by its [number] from the latest look_at_screen. Set long_press for a press-and-hold.",
+            listOf(
+                Param("element", "Element number from the latest look", type = "integer"),
+                Param("long_press", "Press and hold instead of a tap", required = false, type = "boolean")
+            )
+        ) {
+            ProposedAction(
+                type = ActionType.UI_TAP_ELEMENT, target = it.str("element"),
+                payload = if (it.str("long_press") == "true") "long" else ""
+            )
+        },
+
+        ToolSpec(
+            "tap_point", ActionType.UI_TAP_POINT,
+            "Tap at x,y in screenshot pixels. Use only when the target has no element number.",
+            listOf(
+                Param("x", "X in screenshot pixels", type = "number"),
+                Param("y", "Y in screenshot pixels", type = "number"),
+                Param("long_press", "Press and hold instead of a tap", required = false, type = "boolean")
+            )
+        ) {
+            ProposedAction(
+                type = ActionType.UI_TAP_POINT, target = "${it.str("x")},${it.str("y")}",
+                payload = if (it.str("long_press") == "true") "long" else ""
+            )
+        },
+
+        ToolSpec(
+            "swipe", ActionType.UI_SWIPE,
+            "Swipe from one point to another (screenshot pixels), e.g. to dismiss, drag or flip pages.",
+            listOf(
+                Param("x1", "Start X", type = "number"), Param("y1", "Start Y", type = "number"),
+                Param("x2", "End X", type = "number"), Param("y2", "End Y", type = "number")
+            )
+        ) {
+            ProposedAction(
+                type = ActionType.UI_SWIPE,
+                target = "${it.str("x1")},${it.str("y1")},${it.str("x2")},${it.str("y2")}"
+            )
+        },
+
+        ToolSpec(
+            "scroll", ActionType.UI_SCROLL,
+            "Scroll the screen to reveal more content. Direction is where you want to see more: up, down, left or right.",
+            listOf(Param("direction", "up, down, left or right"))
+        ) { ProposedAction(type = ActionType.UI_SCROLL, target = it.str("direction")) },
+
+        ToolSpec(
+            "press_button", ActionType.UI_PRESS_BUTTON,
+            "Press a system button: back, home, recents, notifications or quick_settings.",
+            listOf(Param("button", "back, home, recents, notifications or quick_settings"))
+        ) { ProposedAction(type = ActionType.UI_PRESS_BUTTON, target = it.str("button")) },
+
+        ToolSpec(
+            "wait", ActionType.UI_WAIT,
+            "Wait for the screen to finish loading, then look again.",
+            listOf(Param("seconds", "1 to 8", type = "number"))
+        ) { ProposedAction(type = ActionType.UI_WAIT, target = it.str("seconds")) },
 
         ToolSpec(
             "read_recent_sms", ActionType.READ_RECENT_SMS,
@@ -94,15 +155,28 @@ object DelamainTools {
 
         ToolSpec(
             "tap_text", ActionType.UI_TAP_TEXT,
-            "Tap the on-screen button, tab or label whose visible text or description matches.",
+            "Tap the on-screen item whose visible text or description matches. Prefer tap_element when you have a number.",
             listOf(Param("text", "Visible text or accessibility label to tap"))
         ) { ProposedAction(type = ActionType.UI_TAP_TEXT, target = it.str("text")) },
 
         ToolSpec(
             "type_text", ActionType.UI_TYPE_TEXT,
-            "Type text into the input field on screen.",
-            listOf(Param("text", "Exact text to type"))
-        ) { ProposedAction(type = ActionType.UI_TYPE_TEXT, target = "input", payload = it.str("text")) },
+            "Type into the focused text box (tap the box first if needed). Replaces its text unless append is true.",
+            listOf(
+                Param("text", "Exact text to type"),
+                Param("append", "Add to the existing text instead of replacing it", required = false, type = "boolean"),
+                Param("press_enter", "Press enter/search/send on the keyboard afterwards", required = false, type = "boolean")
+            )
+        ) {
+            ProposedAction(
+                type = ActionType.UI_TYPE_TEXT,
+                target = listOfNotNull(
+                    "append".takeIf { _ -> it.str("append") == "true" },
+                    "enter".takeIf { _ -> it.str("press_enter") == "true" }
+                ).joinToString(","),
+                payload = it.str("text")
+            )
+        },
 
         ToolSpec(
             "ask_grok_app", ActionType.DRIVE_GROK_APP,
@@ -143,7 +217,7 @@ object DelamainTools {
                     put("properties", buildJsonObject {
                         spec.params.forEach { p ->
                             put(p.name, buildJsonObject {
-                                put("type", "string")
+                                put("type", p.type)
                                 put("description", p.description)
                             })
                         }

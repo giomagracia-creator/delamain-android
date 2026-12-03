@@ -1,0 +1,251 @@
+package com.delamain.ops.bridge
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Bitmap
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Build
+import android.os.Bundle
+import android.util.Base64
+import android.view.Display
+import android.view.accessibility.AccessibilityNodeInfo
+import com.delamain.ops.ai.ImageAttachment
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.ByteArrayOutputStream
+import kotlin.coroutines.resume
+
+/** What Claude sees after looking at the phone: a screenshot plus a numbered list of on-screen elements. */
+data class ScreenObservation(val description: String, val image: ImageAttachment?)
+
+/**
+ * Delamain's eyes and hands. All coordinates exchanged with Claude are in screenshot pixels,
+ * which may be scaled down from the real display; this class converts them back.
+ */
+class ScreenController(private val service: DelamainAccessibilityService) {
+
+    private data class Element(val node: AccessibilityNodeInfo, val bounds: Rect)
+
+    private val elements = mutableMapOf<Int, Element>()
+    /** Real display pixels per screenshot pixel. */
+    private var scale = 1f
+
+    // ---------------- Eyes ----------------
+
+    suspend fun observe(includeScreenshot: Boolean = true): ScreenObservation {
+        val root = service.rootInActiveWindow
+        val pkg = root?.packageName?.toString().orEmpty()
+        if (pkg.isNotEmpty() && PolicyEngine.isPackageBlocked(pkg)) {
+            elements.clear()
+            return ScreenObservation(
+                "A protected app ($pkg) is in front. I won't look at or touch it; the user must handle it.",
+                null
+            )
+        }
+
+        val image = if (includeScreenshot) screenshot() else null
+        val list = buildElementList(root)
+        val description = buildString {
+            appendLine("App in front: ${pkg.ifBlank { "unknown" }}")
+            if (image == null && includeScreenshot) appendLine("(Screenshot unavailable — this app may block screenshots. Use the element list.)")
+            appendLine("Elements (use the [number] with tap_element; coordinates are screenshot pixels):")
+            append(list.ifBlank { "(no readable elements)" })
+        }
+        return ScreenObservation(description, image)
+    }
+
+    private suspend fun screenshot(): ImageAttachment? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val bitmap = suspendCancellableCoroutine<Bitmap?> { cont ->
+            try {
+                service.takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    service.mainExecutor,
+                    object : AccessibilityService.TakeScreenshotCallback {
+                        override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                            val hw = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
+                            val soft = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                            result.hardwareBuffer.close()
+                            if (cont.isActive) cont.resume(soft)
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    }
+                )
+            } catch (_: Exception) {
+                if (cont.isActive) cont.resume(null)
+            }
+        } ?: return null
+
+        val longest = maxOf(bitmap.width, bitmap.height)
+        scale = if (longest > MAX_EDGE) longest.toFloat() / MAX_EDGE else 1f
+        val scaled = if (scale > 1f) {
+            Bitmap.createScaledBitmap(bitmap, (bitmap.width / scale).toInt(), (bitmap.height / scale).toInt(), true)
+        } else bitmap
+        val out = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 70, out)
+        return ImageAttachment("image/jpeg", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP))
+    }
+
+    private fun buildElementList(root: AccessibilityNodeInfo?): String {
+        elements.clear()
+        if (root == null) return ""
+        val sb = StringBuilder()
+        var nextId = 1
+
+        fun visit(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 40 || nextId > MAX_ELEMENTS) return
+            if (!node.isVisibleToUser) return
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val interesting = node.isClickable || node.isLongClickable || node.isEditable ||
+                node.isScrollable || node.isCheckable || text.isNotEmpty() || desc.isNotEmpty()
+            if (interesting) {
+                val b = Rect().also { node.getBoundsInScreen(it) }
+                if (!b.isEmpty) {
+                    val id = nextId++
+                    elements[id] = Element(node, b)
+                    val kind = node.className?.toString()?.substringAfterLast('.').orEmpty()
+                    val flags = buildList {
+                        if (node.isClickable) add("tap")
+                        if (node.isEditable) add("input")
+                        if (node.isScrollable) add("scroll")
+                        if (node.isCheckable) add(if (node.isChecked) "on" else "off")
+                        if (node.isFocused) add("focused")
+                    }.joinToString(",")
+                    val label = listOf(text, desc).filter { it.isNotEmpty() }.distinct().joinToString(" | ").take(80)
+                    val cx = (b.exactCenterX() / scale).toInt()
+                    val cy = (b.exactCenterY() / scale).toInt()
+                    sb.append("[").append(id).append("] ").append(kind)
+                    if (label.isNotEmpty()) sb.append(" \"").append(label).append('"')
+                    if (flags.isNotEmpty()) sb.append(" {").append(flags).append('}')
+                    sb.append(" @").append(cx).append(',').append(cy).append('\n')
+                }
+            }
+            for (i in 0 until node.childCount) visit(node.getChild(i), depth + 1)
+        }
+        visit(root, 0)
+        return sb.toString()
+    }
+
+    // ---------------- Hands ----------------
+
+    private fun guardForeground(): Result<Unit> {
+        val pkg = service.rootInActiveWindow?.packageName?.toString().orEmpty()
+        return if (pkg.isNotEmpty() && PolicyEngine.isPackageBlocked(pkg)) {
+            Result.failure(IllegalStateException("A protected app ($pkg) is in front. I won't touch it."))
+        } else Result.success(Unit)
+    }
+
+    fun tapElement(id: Int, longPress: Boolean = false): Result<String> = runCatching {
+        guardForeground().getOrThrow()
+        val el = elements[id] ?: error("No element [$id]. Look at the screen again; numbers change after every look.")
+        if (!longPress && clickNode(el.node)) return@runCatching "Tapped [$id]."
+        if (longPress && el.node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) return@runCatching "Long-pressed [$id]."
+        check(gestureTap(el.bounds.exactCenterX(), el.bounds.exactCenterY(), longPress)) { "The tap gesture was rejected." }
+        if (longPress) "Long-pressed [$id]." else "Tapped [$id]."
+    }
+
+    fun tapPoint(x: Float, y: Float, longPress: Boolean = false): Result<String> = runCatching {
+        guardForeground().getOrThrow()
+        check(gestureTap(x * scale, y * scale, longPress)) { "The tap gesture was rejected." }
+        "${if (longPress) "Long-pressed" else "Tapped"} at ($x, $y)."
+    }
+
+    fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 350L): Result<String> = runCatching {
+        guardForeground().getOrThrow()
+        val path = Path().apply { moveTo(x1 * scale, y1 * scale); lineTo(x2 * scale, y2 * scale) }
+        check(dispatch(path, durationMs)) { "The swipe gesture was rejected." }
+        "Swiped from ($x1, $y1) to ($x2, $y2)."
+    }
+
+    /** Scrolls the screen content by roughly 60% of its height/width. */
+    fun scroll(direction: String): Result<String> = runCatching {
+        guardForeground().getOrThrow()
+        val metrics = service.resources.displayMetrics
+        val w = metrics.widthPixels.toFloat()
+        val h = metrics.heightPixels.toFloat()
+        // A swipe moves content the opposite way: to scroll down, the finger moves up.
+        val path = when (direction.lowercase()) {
+            "down" -> Path().apply { moveTo(w / 2, h * 0.75f); lineTo(w / 2, h * 0.25f) }
+            "up" -> Path().apply { moveTo(w / 2, h * 0.25f); lineTo(w / 2, h * 0.75f) }
+            "right" -> Path().apply { moveTo(w * 0.85f, h / 2); lineTo(w * 0.15f, h / 2) }
+            "left" -> Path().apply { moveTo(w * 0.15f, h / 2); lineTo(w * 0.85f, h / 2) }
+            else -> error("Direction must be up, down, left or right.")
+        }
+        check(dispatch(path, 420L)) { "The scroll gesture was rejected." }
+        "Scrolled $direction."
+    }
+
+    /** Types into the focused field (or the first input on screen). Replaces the field's text unless append = true. */
+    fun typeText(text: String, append: Boolean, pressEnter: Boolean): Result<String> = runCatching {
+        guardForeground().getOrThrow()
+        val root = service.rootInActiveWindow ?: error("Can't read the screen.")
+        val field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
+            ?: firstEditable(root)
+            ?: error("No text box on screen. Tap the input field first.")
+        field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val existing = if (append) field.text?.toString().orEmpty() else ""
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, existing + text)
+        }
+        check(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) { "That field didn't accept text." }
+        var note = "Typed the text."
+        if (pressEnter) {
+            val entered = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            note += if (entered) " Pressed enter." else " Couldn't press enter; tap the send button instead."
+        }
+        note
+    }
+
+    fun globalAction(name: String): Result<String> = runCatching {
+        val action = when (name.lowercase()) {
+            "back" -> AccessibilityService.GLOBAL_ACTION_BACK
+            "home" -> AccessibilityService.GLOBAL_ACTION_HOME
+            "recents" -> AccessibilityService.GLOBAL_ACTION_RECENTS
+            "notifications" -> AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS
+            "quick_settings" -> AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS
+            else -> error("Unknown button '$name'. Use back, home, recents, notifications or quick_settings.")
+        }
+        check(service.performGlobalAction(action)) { "The phone rejected '$name'." }
+        "Pressed $name."
+    }
+
+    /** Lets the screen settle after an action before the next look. */
+    suspend fun settle(ms: Long = 700L) = delay(ms)
+
+    private fun clickNode(node: AccessibilityNodeInfo): Boolean {
+        var current: AccessibilityNodeInfo? = node
+        var hops = 0
+        while (current != null && hops < 6) {
+            if (current.isClickable && current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            current = current.parent
+            hops++
+        }
+        return false
+    }
+
+    private fun gestureTap(x: Float, y: Float, longPress: Boolean): Boolean =
+        dispatch(Path().apply { moveTo(x, y) }, if (longPress) 650L else 60L)
+
+    private fun dispatch(path: Path, durationMs: Long): Boolean {
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
+        return service.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    private fun firstEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.isEditable && node.isVisibleToUser) return node
+        for (i in 0 until node.childCount) firstEditable(node.getChild(i))?.let { return it }
+        return null
+    }
+
+    companion object {
+        private const val MAX_EDGE = 1280
+        private const val MAX_ELEMENTS = 150
+    }
+}

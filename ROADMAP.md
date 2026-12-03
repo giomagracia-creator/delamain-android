@@ -2,7 +2,7 @@
 
 Delamain is one harness on the phone: Claude is the brain, the phone is the body, and every other AI app (Grok, Grok Bot, ChatGPT, Gemini) is a tool Claude drives with your signed-in accounts.
 
-## Phase 1 — Claude brain (v2.0.0-alpha1) ✅ in progress
+## Phase 1 — Claude brain (v2.0.0-alpha1) ✅ built
 - One brain: Anthropic Messages API with native tool use, vision and prompt caching (OpenRouter, Gemini, DeepSeek, xAI and OpenAI keys removed).
 - Step loop: Claude acts, sees the result, and keeps going (max 15 steps per request) with a Stop button.
 - Approvals: "Just this" or "Whole task". Sends, replies, calls, installs and uninstalls always ask. Banking, payments, password managers and 2FA stay hard-blocked.
@@ -10,9 +10,13 @@ Delamain is one harness on the phone: Claude is the brain, the phone is the body
 - Multi-line input; Brain tab simplified to API key, model and app setup; restricted-settings hint for sideloaded installs.
 - CI builds every branch; only `main` publishes the APK release.
 
-## Phase 2 — Eyes and hands
-- Screenshot + UI tree each step (AccessibilityService.takeScreenshot) sent to Claude.
-- Full gestures: tap by coordinate/element, long-press, swipe, scroll, back, home, recents, type into focused field.
+## Phase 2a — Eyes and hands (v2.0.0-alpha2) ✅ built
+- look_at_screen: screenshot (scaled to 1280px) + numbered element list; a fresh look is returned automatically after every action. Only the last 3 screenshots stay in context.
+- Gestures: tap_element, tap_point, long-press, swipe, scroll, press_button (back/home/recents/notifications/quick settings), type_text into the focused field with append/enter, wait. Up to 30 steps per request.
+- Policy rewrite: exact package blocklist + whole-word name matching (no more "wallet"/"otp" false positives), never types or sends verification codes, editable extra blocklist in Brain.
+- Approval requests pop a heads-up notification when you're in another app.
+
+## Phase 2b — Floating mascot and live view
 - Floating mascot overlay (accessibility overlay) that flies to each action, with a one-line narration bubble; tap for reasoning and alternative options.
 - Hybrid vision: step mode by default; asks to go live (MediaProjection screen share, change-detected frames) when stuck.
 - Editable blocked-apps list replacing keyword matching.

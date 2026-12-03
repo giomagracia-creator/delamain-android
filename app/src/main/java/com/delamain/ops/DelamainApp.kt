@@ -26,6 +26,7 @@ class DelamainApp : Application() {
         instance = this
         vault = SecureVault(this)
         vault.purgeLegacyKeys()
+        com.delamain.ops.bridge.PolicyEngine.userBlockedPackages = vault.blockedPackages
         database = DelamainDatabase(this)
         phoneBridge = PhoneBridge(this)
         orchestrator = DelamainOrchestrator(

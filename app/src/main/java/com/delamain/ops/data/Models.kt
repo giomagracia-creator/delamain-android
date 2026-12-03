@@ -32,6 +32,13 @@ enum class ActionType {
     UI_TAP_TEXT,
     UI_TYPE_TEXT,
     READ_SCREEN,
+    LOOK_AT_SCREEN,
+    UI_TAP_ELEMENT,
+    UI_TAP_POINT,
+    UI_SWIPE,
+    UI_SCROLL,
+    UI_PRESS_BUTTON,
+    UI_WAIT,
     UNKNOWN
 }
 

@@ -148,15 +148,32 @@ class ClaudeClient {
             put("content", text)
         }
 
-        fun toolResults(results: List<Triple<String, String, Boolean>>): JsonObject = buildJsonObject {
+        data class ToolResult(val id: String, val output: String, val isError: Boolean, val image: ImageAttachment?)
+
+        fun toolResults(results: List<ToolResult>): JsonObject = buildJsonObject {
             put("role", "user")
             put("content", buildJsonArray {
-                results.forEach { (id, output, isError) ->
+                results.forEach { r ->
                     add(buildJsonObject {
                         put("type", "tool_result")
-                        put("tool_use_id", id)
-                        put("content", output)
-                        if (isError) put("is_error", true)
+                        put("tool_use_id", r.id)
+                        put("content", buildJsonArray {
+                            add(buildJsonObject {
+                                put("type", "text")
+                                put("text", r.output.ifBlank { "Done." })
+                            })
+                            r.image?.let { img ->
+                                add(buildJsonObject {
+                                    put("type", "image")
+                                    put("source", buildJsonObject {
+                                        put("type", "base64")
+                                        put("media_type", img.mediaType)
+                                        put("data", img.base64Data)
+                                    })
+                                })
+                            }
+                        })
+                        if (r.isError) put("is_error", true)
                     })
                 }
             })

@@ -229,9 +229,12 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                 avatarState = DelamainAvatarState.APPROVAL_REQUIRED
             )
         }
+        // If Delamain isn't on screen (it's working in another app), pop a notification so you see the request.
+        com.delamain.ops.bridge.ApprovalNotifier.show(app, "OK to ${evaluated.action.type.name.lowercase().replace('_', ' ')}: ${evaluated.action.target.take(60)}?")
         val choice = try {
             gate.await()
         } finally {
+            com.delamain.ops.bridge.ApprovalNotifier.clear(app)
             approvalGate = null
             _uiState.update {
                 it.copy(pendingApproval = null, avatarState = if (it.isBusy) DelamainAvatarState.THINKING else DelamainAvatarState.IDLE)
@@ -249,7 +252,23 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         val detail = outcome.getOrElse { it.message ?: "Failed" }
         audit(evaluated, if (outcome.isSuccess) "EXECUTED" else "FAILED", detail)
         refreshLocalStores()
+
+        // After anything that changes the screen, take a fresh look so Claude can check the result.
+        val screen = DelamainAccessibilityService.instance?.screen
+        if (evaluated.action.type in LOOK_AFTER && screen != null) {
+            if (evaluated.action.type != ActionType.LOOK_AT_SCREEN) screen.settle()
+            val look = screen.observe()
+            return ToolOutcome("$detail\n\n${look.description}", isError = outcome.isFailure, image = look.image)
+        }
         return ToolOutcome(detail, isError = outcome.isFailure)
+    }
+
+    private fun screen() = accessibility().screen
+
+    private fun coords(raw: String, count: Int): List<Float> {
+        val values = raw.split(',').mapNotNull { it.trim().toFloatOrNull() }
+        require(values.size == count) { "Expected $count numbers, got '$raw'." }
+        return values
     }
 
     private fun audit(evaluated: EvaluatedAction, status: String, detail: String) {
@@ -313,9 +332,33 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                 }
                 "Tapped '${action.target}'."
             }
-            ActionType.UI_TYPE_TEXT -> {
-                check(accessibility().tryPasteIntoFirstInput(action.payload)) { "No text box found on screen." }
-                "Typed the text."
+            ActionType.UI_TYPE_TEXT -> screen().typeText(
+                text = action.payload,
+                append = action.target.contains("append"),
+                pressEnter = action.target.contains("enter")
+            ).getOrThrow()
+            ActionType.LOOK_AT_SCREEN -> {
+                accessibility()
+                "Here's the screen."
+            }
+            ActionType.UI_TAP_ELEMENT -> {
+                val id = action.target.toDoubleOrNull()?.toInt() ?: error("Element must be a number.")
+                screen().tapElement(id, longPress = action.payload == "long").getOrThrow()
+            }
+            ActionType.UI_TAP_POINT -> {
+                val (x, y) = coords(action.target, 2)
+                screen().tapPoint(x, y, longPress = action.payload == "long").getOrThrow()
+            }
+            ActionType.UI_SWIPE -> {
+                val c = coords(action.target, 4)
+                screen().swipe(c[0], c[1], c[2], c[3]).getOrThrow()
+            }
+            ActionType.UI_SCROLL -> screen().scroll(action.target).getOrThrow()
+            ActionType.UI_PRESS_BUTTON -> screen().globalAction(action.target).getOrThrow()
+            ActionType.UI_WAIT -> {
+                val seconds = (action.target.toDoubleOrNull() ?: 2.0).coerceIn(0.5, 8.0)
+                kotlinx.coroutines.delay((seconds * 1000).toLong())
+                "Waited ${seconds}s."
             }
             ActionType.UNKNOWN -> error("Unknown action.")
         }
@@ -366,6 +409,13 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             ActionType.PLACE_CALL,
             ActionType.INSTALL_PLAY_APP,
             ActionType.UNINSTALL_APP
+        )
+
+        /** Actions after which Claude automatically gets a fresh screenshot. */
+        private val LOOK_AFTER = setOf(
+            ActionType.LOOK_AT_SCREEN, ActionType.OPEN_APP, ActionType.UI_TAP_TEXT, ActionType.UI_TYPE_TEXT,
+            ActionType.UI_TAP_ELEMENT, ActionType.UI_TAP_POINT, ActionType.UI_SWIPE, ActionType.UI_SCROLL,
+            ActionType.UI_PRESS_BUTTON, ActionType.UI_WAIT
         )
     }
 }

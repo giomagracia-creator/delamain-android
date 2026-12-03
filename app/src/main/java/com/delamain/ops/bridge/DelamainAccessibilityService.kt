@@ -15,6 +15,9 @@ import kotlinx.coroutines.delay
 
 class DelamainAccessibilityService : AccessibilityService() {
 
+    /** Screenshots, element map and gestures used by Claude's screen tools. */
+    val screen: ScreenController by lazy { ScreenController(this) }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this

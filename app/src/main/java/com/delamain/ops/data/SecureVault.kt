@@ -55,6 +55,14 @@ class SecureVault(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_SPEAK, true)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_SPEAK, value).apply()
 
+    /** Extra app package names Delamain must never look at or touch (comma or newline separated). */
+    var blockedPackagesCsv: String
+        get() = prefs.getString(KEY_BLOCKED_PACKAGES, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_BLOCKED_PACKAGES, value.trim()).apply()
+
+    val blockedPackages: Set<String>
+        get() = blockedPackagesCsv.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+
     /** Removes keys from earlier multi-provider versions so they don't linger on the device. */
     fun purgeLegacyKeys() {
         val editor = prefs.edit()
@@ -77,6 +85,7 @@ class SecureVault(context: Context) {
         private const val KEY_GROK_APP_PACKAGE = "grok_app_package"
         private const val KEY_GROK_ACCOUNTS = "grok_accounts_csv"
         private const val KEY_AUTO_SPEAK = "voice_auto_speak"
+        private const val KEY_BLOCKED_PACKAGES = "blocked_packages_csv"
 
         private val LEGACY_KEYS = listOf(
             "direct_gemini_key", "direct_deepseek_key", "direct_xai_key", "direct_openai_key",
