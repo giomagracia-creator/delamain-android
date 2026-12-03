@@ -80,61 +80,11 @@ class DelamainOrchestrator(
                 actionLog.add("${if (outcome.isError) "✗" else "✓"} ${call.name}: $firstLine")
                 ToolResult(call.id, outcome.output, outcome.isError, outcome.image)
             }
-            pruneOldScreenshots(conversation)
             conversation.add(ClaudeClient.toolResults(results))
         }
 
         spoken.add("I stopped after $MAX_STEPS steps so I don't run away with your phone. Tell me to continue if you want me to keep going.")
         return TurnResult(spoken.joinToString("\n\n"), MAX_STEPS, summary())
-    }
-
-    /**
-     * Screenshots are large. Keep only the most recent ones in the running conversation;
-     * older ones are replaced with a short note so cost and latency stay flat on long tasks.
-     */
-    private fun pruneOldScreenshots(conversation: MutableList<JsonObject>) {
-        // Never rewrite history that contains signed thinking blocks; the API rejects edited prefixes.
-        val hasThinking = conversation.any { msg ->
-            (msg["content"] as? JsonArray)?.any {
-                val type = (it as? JsonObject)?.str("type")
-                type == "thinking" || type == "redacted_thinking"
-            } == true
-        }
-        if (hasThinking) return
-        var kept = 0
-        for (i in conversation.indices.reversed()) {
-            val msg = conversation[i]
-            val content = msg["content"] as? JsonArray ?: continue
-            val hasToolImage = content.any { block ->
-                (block as? JsonObject)?.get("content")?.let { inner ->
-                    (inner as? JsonArray)?.any { (it as? JsonObject)?.str("type") == "image" } == true
-                } == true
-            }
-            if (!hasToolImage) continue
-            kept++
-            if (kept <= KEEP_SCREENSHOTS - 1) continue // the new result about to be added is the newest
-            conversation[i] = buildJsonObject {
-                msg.forEach { (k, v) -> if (k != "content") put(k, v) }
-                put("content", buildJsonArray {
-                    content.forEach { block ->
-                        val obj = block as? JsonObject
-                        val inner = obj?.get("content") as? JsonArray
-                        if (obj != null && inner != null) {
-                            add(buildJsonObject {
-                                obj.forEach { (k, v) -> if (k != "content") put(k, v) }
-                                put("content", buildJsonArray {
-                                    inner.forEach { piece ->
-                                        if ((piece as? JsonObject)?.str("type") == "image") {
-                                            add(buildJsonObject { put("type", "text"); put("text", "[older screenshot removed]") })
-                                        } else add(piece)
-                                    }
-                                })
-                            })
-                        } else add(block)
-                    }
-                })
-            }
-        }
     }
 
     /**
@@ -223,7 +173,6 @@ class DelamainOrchestrator(
 
     companion object {
         const val MAX_STEPS = 30
-        private const val KEEP_SCREENSHOTS = 3
         private const val HISTORY_LIMIT = 12
     }
 }

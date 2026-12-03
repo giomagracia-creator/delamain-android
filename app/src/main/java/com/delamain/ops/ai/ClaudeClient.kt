@@ -58,7 +58,7 @@ class ClaudeClient {
         system: String,
         messages: List<JsonObject>,
         tools: JsonArray,
-        maxTokens: Int = 2048
+        maxTokens: Int = 8000
     ): Result<ClaudeTurn> = withContext(Dispatchers.IO) {
         runCatching {
             require(apiKey.isNotBlank()) { "No Anthropic API key saved. Open Brain → paste your key." }
@@ -66,8 +66,9 @@ class ClaudeClient {
             val body = buildJsonObject {
                 put("model", model)
                 put("max_tokens", maxTokens)
-                // Delamain edits older turns (to drop old screenshots), which signed thinking blocks forbid.
-                put("thinking", buildJsonObject { put("type", "disabled") })
+                // Thinking can't be switched off on Sonnet/Opus 5.5. On Sonnet, "between_tools" skips the
+                // up-front thinking so each phone step starts faster; other models use their default.
+                if (model.contains("sonnet")) put("thinking", buildJsonObject { put("type", "between_tools") })
                 // Cache the long, stable system prompt + tool list between steps to cut cost.
                 put("system", buildJsonArray {
                     add(buildJsonObject {
@@ -77,7 +78,7 @@ class ClaudeClient {
                     })
                 })
                 put("tools", tools)
-                put("messages", JsonArray(messages))
+                put("messages", JsonArray(withRollingCache(messages)))
             }
 
             val request = Request.Builder()
@@ -119,6 +120,27 @@ class ClaudeClient {
                 )
             }
         }
+    }
+
+    /**
+     * Marks the newest message's last block as a cache breakpoint, so each step of a long task re-reads
+     * the earlier screenshots from cache instead of paying for them again. History itself is never edited.
+     */
+    private fun withRollingCache(messages: List<JsonObject>): List<JsonObject> {
+        if (messages.isEmpty()) return messages
+        val last = messages.last()
+        val content = last["content"] as? JsonArray ?: return messages
+        if (content.isEmpty()) return messages
+        val lastBlock = content.last() as? JsonObject ?: return messages
+        val marked = buildJsonObject {
+            lastBlock.forEach { (k, v) -> put(k, v) }
+            put("cache_control", buildJsonObject { put("type", "ephemeral") })
+        }
+        val newLast = buildJsonObject {
+            last.forEach { (k, v) -> if (k != "content") put(k, v) }
+            put("content", JsonArray(content.dropLast(1) + marked))
+        }
+        return messages.dropLast(1) + newLast
     }
 
     companion object {
