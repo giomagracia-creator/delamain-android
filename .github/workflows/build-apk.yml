@@ -28,6 +28,13 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Fetch sherpa-onnx speech library
+        run: |
+          mkdir -p app/libs
+          curl -fsSL -o app/libs/sherpa-onnx-2.0.3.aar \
+            https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar
+          ls -la app/libs
+
       - name: Restore release signing key
         env:
           KEYSTORE_B64: ${{ secrets.DELAMAIN_KEYSTORE_B64 }}

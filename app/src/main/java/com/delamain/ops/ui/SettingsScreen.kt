@@ -65,6 +65,9 @@ fun SettingsScreen(
     loadSkills: () -> List<com.delamain.ops.data.AppSkill> = { emptyList() },
     onSaveSkill: (String, String, String) -> Unit = { _, _, _ -> },
     onDeleteSkill: (String) -> Unit = {},
+    earsReady: Boolean = false,
+    earsProgress: Float? = null,
+    onDownloadEars: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -278,6 +281,32 @@ fun SettingsScreen(
                     Text("▶ Test Del's voice", color = DelamainCyan)
                 }
                 Spacer(modifier = Modifier.height(10.dp))
+                Text("Conversation engine", color = DelamainTextPrimary)
+                Text(
+                    if (earsReady) "On-device ears ready: no beeps, talk over Del any time and he stops."
+                    else "Download Del's on-device ears (~70 MB, once, use Wi-Fi) so you can interrupt him naturally.",
+                    color = DelamainTextMuted,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (earsProgress != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { earsProgress },
+                        color = DelamainCyan,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("Downloading… ${(earsProgress * 100).toInt()}%", color = DelamainTextMuted, style = MaterialTheme.typography.bodySmall)
+                } else if (!earsReady) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = onDownloadEars,
+                        border = BorderStroke(1.dp, DelamainCyan),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("⬇ Download conversation engine", color = DelamainCyan)
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
@@ -285,7 +314,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("\"Hey Del\" while working", color = DelamainTextPrimary)
                         Text(
-                            "While a task runs, say \"Hey Del, …\" to add details or \"Hey Del, stop\". Your phone may beep each time the mic re-arms.",
+                            "While a task runs, say \"Hey Del, …\" to add details or \"Hey Del, stop\".",
                             color = DelamainTextMuted,
                             style = MaterialTheme.typography.bodySmall
                         )

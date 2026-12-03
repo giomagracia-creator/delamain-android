@@ -12,9 +12,10 @@ android {
     defaultConfig {
         applicationId = "com.delamain.ops"
         minSdk = 29
+        ndk { abiFilters += listOf("arm64-v8a") }
         targetSdk = 35
-        versionCode = 22
-        versionName = "2.5.0-beta1"
+        versionCode = 23
+        versionName = "2.6.0-beta1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -81,6 +82,8 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // On-device speech (sherpa-onnx, Apache-2.0). Downloaded by CI into app/libs; never committed.
+    implementation(files("libs/sherpa-onnx-2.0.3.aar"))
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")

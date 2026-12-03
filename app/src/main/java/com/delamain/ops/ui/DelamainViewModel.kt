@@ -28,6 +28,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -53,7 +55,11 @@ data class DelamainUiState(
     /** Hands-free mode: Del listens again automatically after each reply. */
     val liveConversation: Boolean = false,
     val statusBanner: String? = null,
-    val isBusy: Boolean = false
+    val isBusy: Boolean = false,
+    /** On-device conversation engine: models downloaded? */
+    val earsReady: Boolean = false,
+    /** 0..1 while downloading the speech models, else null. */
+    val earsProgress: Float? = null
 )
 
 class DelamainViewModel(application: Application) : AndroidViewModel(application) {
@@ -142,7 +148,114 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         }
     )
 
+    /**
+     * Del's always-on ears (sherpa-onnx): one continuous mic stream with echo cancelling, instant barge-in and
+     * streaming recognition. Used for live chat and "Hey Del" once its models are downloaded; Android's
+     * SpeechRecognizer stays as the fallback.
+     */
+    private val ears: com.delamain.ops.bridge.ConversationEngine = com.delamain.ops.bridge.ConversationEngine(
+        context = application,
+        onPartial = { p -> onMain { onEarsPartial(p) } },
+        onFinal = { f -> onMain { onEarsFinal(f) } },
+        onBargeIn = { onMain { bargeIn() } },
+        isDelSpeaking = { voiceController.speakingNow },
+        isEcho = { isEcho(it) },
+        onLevel = { lvl ->
+            if (_uiState.value.liveConversation && !voiceController.speakingNow) {
+                _uiState.update { it.copy(audioAmplitude = lvl) }
+            }
+        }
+    )
+    @Volatile private var lastHeardAt = 0L
+    private var earsWatchdog: Job? = null
+
+    private fun onMain(block: () -> Unit) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.Main) { block() }
+    }
+
+    private fun onEarsPartial(partial: String) {
+        lastHeardAt = System.currentTimeMillis()
+        val st = _uiState.value
+        if (st.liveConversation || awaitingCommand || WAKE_WORD.containsMatchIn(partial)) {
+            _uiState.update { it.copy(partialTranscript = partial.take(200), avatarState = if (voiceController.speakingNow) it.avatarState else DelamainAvatarState.LISTENING) }
+        }
+    }
+
+    private fun onEarsFinal(heard: String) {
+        lastHeardAt = System.currentTimeMillis()
+        _uiState.update { it.copy(partialTranscript = "", avatarState = restingAvatar(it)) }
+        val text = heard.trim()
+        if (text.isBlank() || isEcho(text)) return
+        // "Yeah", "okay", "mm-hm" while Del talks is you listening, not a new request.
+        if (voiceController.speakingNow && BACKCHANNEL.matches(text.lowercase())) return
+        when {
+            _uiState.value.liveConversation -> {
+                silentTurns = 0
+                sendUserPrompt(text)
+            }
+            wakeMode() -> handleWakeTranscript(text)
+        }
+    }
+
+    /** You started talking over Del: stop him mid-word and let you finish. */
+    private fun bargeIn() {
+        if (!voiceController.speakingNow) return
+        voiceController.stopSpeaking()
+        _uiState.update { it.copy(emotion = com.delamain.ops.data.DelEmotion.CURIOUS, avatarState = DelamainAvatarState.LISTENING) }
+    }
+
+    /** Ears run while you're in live chat, or during a task when "Hey Del" is on. */
+    private suspend fun syncEars(live: Boolean, wake: Boolean) {
+        val want = live || wake
+        if (want && !ears.isRunning && ears.modelsReady()) {
+            voiceController.stopListening()
+            val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ears.start() }
+            if (!ok) {
+                if (live) voiceController.startListening() // fall back to Android's recogniser
+                return
+            }
+            lastHeardAt = System.currentTimeMillis()
+            earsWatchdog?.cancel()
+            earsWatchdog = viewModelScope.launch {
+                while (ears.isRunning) {
+                    kotlinx.coroutines.delay(5_000)
+                    val st = _uiState.value
+                    if (voiceController.speakingNow || st.isBusy) lastHeardAt = System.currentTimeMillis()
+                    if (st.liveConversation && System.currentTimeMillis() - lastHeardAt > LIVE_IDLE_MS) {
+                        endLiveConversation("I'll stop listening for now. Tap the mic to talk again.")
+                    }
+                }
+            }
+        } else if (!want && ears.isRunning) {
+            earsWatchdog?.cancel()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ears.stop() }
+            _uiState.update { it.copy(audioAmplitude = 0f, partialTranscript = "") }
+        }
+    }
+
+    /** Downloads the on-device speech models (~70 MB, once). */
+    fun downloadEars() {
+        if (_uiState.value.earsProgress != null) return
+        _uiState.update { it.copy(earsProgress = 0f) }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val result = ears.downloadModels { p -> _uiState.update { it.copy(earsProgress = p) } }
+            _uiState.update {
+                it.copy(
+                    earsProgress = null,
+                    earsReady = ears.modelsReady(),
+                    statusBanner = result.exceptionOrNull()?.let { e -> "Speech download stopped: ${e.message}. Tap again to resume." }
+                )
+            }
+        }
+    }
+
     init {
+        _uiState.update { it.copy(earsReady = ears.modelsReady()) }
+        viewModelScope.launch {
+            uiState.map { it.liveConversation to (it.isBusy && vault.wakeWordWhileWorking) }
+                .distinctUntilChanged()
+                .collect { (live, wake) -> syncEars(live, wake) }
+        }
         // Mirror Del's state to the floating bubble and take commands from it.
         viewModelScope.launch {
             uiState.collect { st ->
@@ -214,8 +327,10 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
     /** In live chat, keep a quiet ear open while Del talks so you can interrupt him. */
     private fun startBargeInListening() {
+        if (ears.isRunning) return
         viewModelScope.launch {
             kotlinx.coroutines.delay(250)
+            if (ears.isRunning) return@launch
             if (_uiState.value.liveConversation && voiceController.speakingNow && !voiceController.listeningNow) {
                 voiceController.startListening(quiet = true)
             }
@@ -245,7 +360,8 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         silentTurns = 0
         com.delamain.ops.bridge.OverlayBus.lastActivityAt.value = System.currentTimeMillis()
         _uiState.update { it.copy(liveConversation = true, statusBanner = null) }
-        voiceController.startListening()
+        // With the speech models on the phone, the ears start from the state change above.
+        if (!ears.modelsReady()) voiceController.startListening()
     }
 
     private fun endLiveConversation(note: String?) {
@@ -263,8 +379,10 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
     /** Listens again for "Hey Del" between Del's own spoken lines, so it never hears itself. */
     private fun continueWakeListening() {
+        if (ears.isRunning) return
         viewModelScope.launch {
             kotlinx.coroutines.delay(400)
+            if (ears.isRunning) return@launch
             if (wakeMode() && !voiceController.speakingNow && !voiceController.listeningNow) {
                 voiceController.startListening(quiet = true)
             }
@@ -297,8 +415,10 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
     /** In live mode, start listening again once Del is idle and quiet. */
     private fun continueLiveConversation() {
+        if (ears.isRunning) return
         viewModelScope.launch {
             kotlinx.coroutines.delay(350)
+            if (ears.isRunning) return@launch
             val st = _uiState.value
             if (st.liveConversation && !st.isBusy &&
                 !voiceController.speakingNow && !voiceController.listeningNow
@@ -862,9 +982,14 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         stopTask()
         DelamainNotificationListener.onNewEventCallback = null
         voiceController.shutdown()
+        ears.stop()
     }
 
     companion object {
+        /** Live chat ends after this long with nothing said. */
+        private const val LIVE_IDLE_MS = 45_000L
+        /** Listening noises that shouldn't interrupt Del. */
+        private val BACKCHANNEL = Regex("^(yeah|yep|yes|ok|okay|uh huh|mm hmm|mhm|hmm|um|uh|right|sure|cool|nice|got it)[.!]?$")
         private const val MAX_ATTACHMENTS = 5
 
         /** Actions that affect other people or the phone's apps always get their own approval, even in an approved task. */

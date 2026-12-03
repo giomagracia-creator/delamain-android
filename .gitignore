@@ -16,3 +16,6 @@ node_modules
 # Signing keys never go in the repo
 *.jks
 *.keystore
+
+# Large native library fetched by CI
+app/libs/*.aar

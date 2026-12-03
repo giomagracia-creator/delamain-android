@@ -1,0 +1,48 @@
+name: Publish Del's speech models
+
+# Repackages sherpa-onnx's published English models (Apache-2.0) into small single files
+# the app can download once: voice activity (Silero) + streaming speech recognition.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths: [ '.github/workflows/voice-models.yml' ]
+
+permissions:
+  contents: write
+
+jobs:
+  models:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Skip if already published
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view voice-models-v1 -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download and repackage
+        if: steps.check.outputs.exists != 'true'
+        run: |
+          B=https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models
+          mkdir out
+          curl -fsSL -o out/silero_vad.onnx $B/silero_vad.onnx
+          curl -fsSL $B/sherpa-onnx-streaming-zipformer-en-2023-06-26.tar.bz2 | tar -xj
+          D=sherpa-onnx-streaming-zipformer-en-2023-06-26
+          cp $D/encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx out/asr-encoder.int8.onnx
+          cp $D/decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx out/asr-decoder.int8.onnx
+          cp $D/joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx out/asr-joiner.int8.onnx
+          cp $D/tokens.txt out/asr-tokens.txt
+          ls -la out
+
+      - name: Publish release
+        if: steps.check.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create voice-models-v1 out/* -R "$GITHUB_REPOSITORY" \
+            --title "Del speech models v1" \
+            --notes "On-device speech models for Del's conversation engine, from k2-fsa/sherpa-onnx (Apache-2.0). Downloaded once by the app."

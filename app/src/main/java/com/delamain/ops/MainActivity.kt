@@ -160,6 +160,9 @@ class MainActivity : ComponentActivity() {
                             loadSkills = vm::skillList,
                             onSaveSkill = vm::saveSkillText,
                             onDeleteSkill = vm::deleteSkill,
+                            earsReady = state.earsReady,
+                            earsProgress = state.earsProgress,
+                            onDownloadEars = vm::downloadEars,
                             modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding).imePadding()
                         )
                     }
