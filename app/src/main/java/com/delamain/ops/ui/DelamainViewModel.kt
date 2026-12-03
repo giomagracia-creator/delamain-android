@@ -201,6 +201,11 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /** Lines already spoken during the current task, so the final reply isn't read twice. */
+    private val narrated = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+    private fun voiceOn() = vault.voiceAutoSpeak || _uiState.value.liveConversation
+
     /** Speaks a reply with an emotion-matched voice; mentions a draft instead of reading it out. */
     private fun speakReply(reply: String, hasDraft: Boolean) {
         val spoken = if (hasDraft) "$reply I've put the draft below. Say send when it looks good, or tell me what to change." else reply
@@ -252,6 +257,8 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         taskApproved = false
         userTurnText = text
         turnDrafts.clear()
+        narrated.clear()
+        voiceController.stopSpeaking()
         com.delamain.ops.bridge.OverlayBus.lastActivityAt.value = System.currentTimeMillis()
         _uiState.update {
             it.copy(
@@ -274,7 +281,14 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                     images = images,
                     recentPhoneDigest = bridge.buildLiveDeviceSnapshot(),
                     handler = ActionHandler { action -> handleAction(action) },
-                    onProgress = { line -> _uiState.update { it.copy(liveStep = line.lineSequence().firstOrNull()?.take(140)) } }
+                    onProgress = { line ->
+                        _uiState.update { it.copy(liveStep = line.lineSequence().firstOrNull()?.take(140)) }
+                        // Talk while working: each step's line is spoken as it arrives; actions don't wait for it.
+                        if (voiceOn()) {
+                            narrated.add(line.trim())
+                            voiceController.say(line, detectEmotion(text, line, failed = false))
+                        }
+                    }
                 )
                 actions = result.actionSummary
                 result.replyText
@@ -305,11 +319,19 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                     emotion = detectEmotion(text, reply, failed)
                 )
             }
-            if ((vault.voiceAutoSpeak || _uiState.value.liveConversation) && reply != "Stopped.") {
-                speakReply(reply, hasDraft = draftsText.isNotBlank())
+            if (voiceOn() && reply != "Stopped.") {
+                // Most of the reply was already spoken step by step; only say what's left (errors, draft note).
+                val unsaid = reply.split("\n\n").map { it.trim() }.filter { it.isNotBlank() && it !in narrated }
+                val tail = buildList {
+                    addAll(unsaid)
+                    if (draftsText.isNotBlank()) add("I've put the draft below. Say send when it looks good, or tell me what to change.")
+                }.joinToString(" ")
+                if (tail.isNotBlank()) voiceController.say(tail, _uiState.value.emotion)
+                else if (!voiceController.speakingNow) continueLiveConversation()
             } else {
                 continueLiveConversation()
             }
+            narrated.clear()
             // Celebrate (or look puzzled) for a moment, then relax.
             viewModelScope.launch {
                 kotlinx.coroutines.delay(2600L)

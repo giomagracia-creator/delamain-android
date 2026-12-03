@@ -217,7 +217,7 @@ class ScreenController(private val service: DelamainAccessibilityService) {
     }
 
     /** Lets the screen settle after an action before the next look. */
-    suspend fun settle(ms: Long = 700L) = delay(ms)
+    suspend fun settle(ms: Long = 550L) = delay(ms)
 
     private fun clickNode(node: AccessibilityNodeInfo): Boolean {
         var current: AccessibilityNodeInfo? = node

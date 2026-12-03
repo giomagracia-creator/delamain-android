@@ -51,18 +51,14 @@ class VoiceController(
                         if (utteranceId == pendingSynthId) playRobotFile()
                         return
                     }
-                    speakingNow = false
-                    mainHandler.post {
-                        onSpeakingStateChanged(false)
-                        onRmsChanged(0f)
-                    }
+                    mainHandler.post { onUtteranceFinished() }
                 }
 
                 @Deprecated("Deprecated in Android API")
                 override fun onError(utteranceId: String?) {
                     mainHandler.post {
-                        onSpeakingStateChanged(false)
-                        onRmsChanged(0f)
+                        if (utteranceId == pendingSynthId) pendingSynthId = null
+                        onUtteranceFinished()
                     }
                 }
             })
@@ -197,11 +193,58 @@ class VoiceController(
     @Volatile private var robotPlayer: RobotVoicePlayer? = null
     private val synthFile by lazy { java.io.File(context.cacheDir, "del_voice.wav") }
 
+    /** Lines waiting to be spoken, so Del can narrate step by step without cutting itself off. */
+    private val sayQueue = ArrayDeque<Pair<String, com.delamain.ops.data.DelEmotion>>()
+
+    /** Speaks right away, replacing anything Del is saying or about to say. */
     fun speak(text: String, emotion: com.delamain.ops.data.DelEmotion = com.delamain.ops.data.DelEmotion.NEUTRAL) {
-        if (!ttsReady || text.isBlank()) return
-        stopSpeaking()
+        mainHandler.post {
+            stopSpeaking()
+            say(text, emotion)
+        }
+    }
+
+    /**
+     * Adds a line to what Del is saying. If Del is quiet it starts now; otherwise it follows on.
+     * Safe to call from any thread. Actions keep running while Del talks.
+     */
+    fun say(text: String, emotion: com.delamain.ops.data.DelEmotion = com.delamain.ops.data.DelEmotion.NEUTRAL) {
+        if (text.isBlank()) return
+        mainHandler.post {
+            if (!ttsReady) return@post
+            sayQueue.addLast(text to emotion)
+            if (!speakingNow) speakNext()
+        }
+    }
+
+    private fun speakNext() {
+        val next = sayQueue.removeFirstOrNull()
+        if (next == null) {
+            if (speakingNow) {
+                speakingNow = false
+                onSpeakingStateChanged(false)
+                onRmsChanged(0f)
+            }
+            return
+        }
+        speakNow(next.first, next.second)
+    }
+
+    /** Called on the main thread when one line finishes; moves on to the next queued line. */
+    private fun onUtteranceFinished() {
+        if (sayQueue.isNotEmpty()) speakNext() else {
+            speakingNow = false
+            onSpeakingStateChanged(false)
+            onRmsChanged(0f)
+        }
+    }
+
+    private fun speakNow(text: String, emotion: com.delamain.ops.data.DelEmotion) {
         val clean = speechText(text)
-        if (clean.isBlank()) return
+        if (clean.isBlank()) {
+            speakNext()
+            return
+        }
         currentEmotion = emotion
 
         val style = voiceStyle()
@@ -243,8 +286,7 @@ class VoiceController(
         val result = tts?.synthesizeToFile(clean, Bundle(), synthFile, id)
         if (result != TextToSpeech.SUCCESS) {
             pendingSynthId = null
-            speakingNow = false
-            mainHandler.post { onSpeakingStateChanged(false) }
+            mainHandler.post { onUtteranceFinished() }
         }
     }
 
@@ -294,15 +336,18 @@ class VoiceController(
 
     private fun playRobotFile() {
         pendingSynthId = null
-        val player = RobotVoicePlayer(
+        lateinit var player: RobotVoicePlayer
+        player = RobotVoicePlayer(
             style = if (currentStyle == "chibi") RobotVoicePlayer.Style.CHIBI else RobotVoicePlayer.Style.BOY,
             emotion = currentEmotion,
             onLevel = { level -> mainHandler.post { onRmsChanged(level) } },
             onFinished = {
-                speakingNow = false
                 mainHandler.post {
-                    onSpeakingStateChanged(false)
-                    onRmsChanged(0f)
+                    // Ignore players that were stopped and replaced.
+                    if (robotPlayer === player) {
+                        robotPlayer = null
+                        onUtteranceFinished()
+                    }
                 }
             }
         )
@@ -313,10 +358,12 @@ class VoiceController(
     fun stopSpeaking() {
         val wasSpeaking = speakingNow
         speakingNow = false
+        sayQueue.clear()
         pendingSynthId = null
         tts?.stop()
-        robotPlayer?.stop()
+        val player = robotPlayer
         robotPlayer = null
+        player?.stop()
         // Only report a change if Del was actually talking, so callers don't react to no-op stops.
         if (wasSpeaking) {
             onSpeakingStateChanged(false)
