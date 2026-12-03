@@ -39,6 +39,15 @@
         android:theme="@style/Theme.DelamainOps">
 
         <activity
+            android:name=".QuickInputActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="com.delamain.ops.quick"
+            android:theme="@style/Theme.DelamainOps.QuickInput"
+            android:windowSoftInputMode="adjustResize|stateAlwaysVisible" />
+
+        <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"

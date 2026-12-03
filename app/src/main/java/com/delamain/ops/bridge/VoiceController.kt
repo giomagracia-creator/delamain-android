@@ -215,9 +215,26 @@ class VoiceController(
      * Adds a line to what Del is saying. If Del is quiet it starts now; otherwise it follows on.
      * Safe to call from any thread. Actions keep running while Del talks.
      */
+    /**
+     * Suspends until Del has finished saying everything queued (or [timeoutMs] passes), so he can
+     * speak a step's line first and only then do it.
+     */
+    suspend fun awaitQuiet(timeoutMs: Long = 8000L) {
+        kotlinx.coroutines.delay(150) // let a just-queued line start
+        val until = System.currentTimeMillis() + timeoutMs
+        while ((speakingNow || pendingSays.get() > 0) && System.currentTimeMillis() < until) {
+            kotlinx.coroutines.delay(80)
+        }
+    }
+
+    /** Lines handed to say() that haven't started playing yet (thread-safe, unlike the queue itself). */
+    private val pendingSays = java.util.concurrent.atomic.AtomicInteger(0)
+
     fun say(text: String, emotion: com.delamain.ops.data.DelEmotion = com.delamain.ops.data.DelEmotion.NEUTRAL) {
         if (text.isBlank()) return
+        pendingSays.incrementAndGet()
         mainHandler.post {
+            pendingSays.decrementAndGet()
             if (!ttsReady) return@post
             sayQueue.addLast(text to emotion)
             if (!speakingNow) speakNext()

@@ -7,6 +7,7 @@ import android.graphics.PixelFormat
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -16,11 +17,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -31,7 +34,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mic
@@ -39,8 +41,6 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -72,11 +72,14 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.delamain.ops.MainActivity
+import com.delamain.ops.QuickInputActivity
+import com.delamain.ops.data.DelEmotion
 import com.delamain.ops.data.DelamainAvatarState
 import com.delamain.ops.ui.DelMascot
 import com.delamain.ops.ui.moodColor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -85,17 +88,18 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
- * Two floating windows drawn by the accessibility service over other apps:
+ * Del's floating windows over other apps (drawn by the accessibility service):
  *
- *  - Del: just the mascot (no background), with his own speech bubble. He flies next to whatever he's
- *    about to tap or type, points at it, and shows his mood. He can't be touched, so he never blocks anything.
- *  - Control button: stays in thumb reach. Tap it for a panel with a text box, mic, send, stop,
- *    open-app and hide. It never shows Del's replies; Del says those himself.
+ *  - Del's body: the mascot alone, no background. He flies beside whatever he's about to touch and points at it.
+ *    You can tap him (he reacts) or drag/toss him somewhere else (he reacts and stays there).
+ *  - Del's speech bubble: a separate window that touches pass straight through. Shows what Del is saying.
+ *  - Control button: stays in thumb reach. Opens a small panel (Type, Talk, Stop, open app, minimise, hide).
  *
- * Both step aside while Del takes a screenshot or touches the screen.
+ * Del scoots away from the keyboard with an apology, and everything steps aside while Del screenshots or taps.
  */
 class DelOverlay(private val service: AccessibilityService) {
 
@@ -103,31 +107,31 @@ class DelOverlay(private val service: AccessibilityService) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val owner = OverlayLifecycleOwner()
 
-    private var mascotView: ComposeView? = null
+    private var bodyView: ComposeView? = null
+    private var bubbleView: ComposeView? = null
     private var controlView: ComposeView? = null
     private val expanded = mutableStateOf(false)
     private val dismissed = mutableStateOf(false)
 
-    // Del's window has a fixed size so moving it never makes him jump.
-    private val mascotW get() = dp(220)
-    private val mascotH get() = dp(176)
-    /** Where Del's body centre sits inside his window. */
-    private val bodyCx get() = dp(110)
-    private val bodyCy get() = dp(124)
+    private val bodySize get() = dp(104)
+    private val bubbleW get() = dp(220)
+    private val bubbleH get() = dp(76)
 
-    private val mascotParams = WindowManager.LayoutParams(
-        0, 0,
-        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-        PixelFormat.TRANSLUCENT
-    ).apply { gravity = Gravity.TOP or Gravity.START }
-
+    private val bodyParams = overlayParams(touchable = true)
+    private val bubbleParams = overlayParams(touchable = false)
     private val controlParams = WindowManager.LayoutParams(
         WindowManager.LayoutParams.WRAP_CONTENT,
         WindowManager.LayoutParams.WRAP_CONTENT,
         WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-        COLLAPSED_FLAGS,
+        CONTROL_FLAGS,
+        PixelFormat.TRANSLUCENT
+    ).apply { gravity = Gravity.TOP or Gravity.START }
+
+    private fun overlayParams(touchable: Boolean) = WindowManager.LayoutParams(
+        0, 0,
+        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            (if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE),
         PixelFormat.TRANSLUCENT
     ).apply { gravity = Gravity.TOP or Gravity.START }
 
@@ -135,6 +139,14 @@ class DelOverlay(private val service: AccessibilityService) {
     private val lean = mutableStateOf(0f)
     /** Degrees (0 = right) from Del toward the spot he's about to touch; null when not pointing. */
     private val pointAngle = mutableStateOf<Float?>(null)
+
+    /** Where you parked Del (top-left of his body window); null = rest above the control button. */
+    private var parkedAt: Pair<Int, Int>? = null
+    /** Del's own reactions (to taps, pushes, the keyboard): a line + a feeling, shown for a moment. */
+    private val reactionLine = mutableStateOf("")
+    private val reactionEmotion = mutableStateOf<DelEmotion?>(null)
+    private var reactionJob: Job? = null
+    private var controlBeforeKeyboard: Pair<Int, Int>? = null
 
     private fun dp(v: Int): Int = (v * service.resources.displayMetrics.density).toInt()
 
@@ -162,15 +174,14 @@ class DelOverlay(private val service: AccessibilityService) {
                 if (!wanted) dismissed.value = false
                 if (wanted && !dismissed.value) show() else hide()
                 val vis = if (suppressed) View.INVISIBLE else View.VISIBLE
-                mascotView?.visibility = vis
-                controlView?.visibility = vis
-                setControlTouchable(!suppressed)
+                listOf(bodyView, bubbleView, controlView).forEach { it?.visibility = vis }
+                setTouchable(bodyView, bodyParams, !suppressed, NOT_FOCUSABLE_BASE)
+                setTouchable(controlView, controlParams, !suppressed, CONTROL_FLAGS)
             }
         }
-        scope.launch {
-            OverlayBus.focus.collect { f -> if (mascotView != null) onFocus(f) }
-        }
+        scope.launch { OverlayBus.focus.collect { f -> if (bodyView != null) onFocus(f) } }
         scope.launch { OverlayBus.tapFx.collect { p -> showRipple(p) } }
+        scope.launch { OverlayBus.keyboardTop.collect { top -> onKeyboard(top) } }
     }
 
     fun stop() {
@@ -184,7 +195,6 @@ class DelOverlay(private val service: AccessibilityService) {
         if (controlView != null) return
         val (w, h) = screenSize()
 
-        // Control button: bottom-right, in thumb reach.
         controlParams.x = w - dp(72)
         controlParams.y = h - dp(200)
         val control = newComposeView { ControlButton() }
@@ -193,15 +203,19 @@ class DelOverlay(private val service: AccessibilityService) {
             control.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> keepControlOnScreen() }
         }
 
-        // Del: resting just above the control button.
-        mascotParams.width = mascotW
-        mascotParams.height = mascotH
         val (hx, hy) = homeSpot()
-        mascotParams.x = hx
-        mascotParams.y = hy
-        val mascot = newComposeView { FlyingDel() }
-        runCatching { wm.addView(mascot, mascotParams) }.onSuccess {
-            mascotView = mascot
+        bubbleParams.width = bubbleW
+        bubbleParams.height = bubbleH
+        bodyParams.width = bodySize
+        bodyParams.height = bodySize
+        bodyParams.x = hx
+        bodyParams.y = hy
+        placeBubble()
+        val bubble = newComposeView { SpeechBubble() }
+        runCatching { wm.addView(bubble, bubbleParams) }.onSuccess { bubbleView = bubble }
+        val body = newComposeView { DelBody() }
+        runCatching { wm.addView(body, bodyParams) }.onSuccess {
+            bodyView = body
             OverlayBus.focus.value?.let { onFocus(it) }
         }
     }
@@ -209,8 +223,9 @@ class DelOverlay(private val service: AccessibilityService) {
     private fun hide() {
         expanded.value = false
         flight?.cancel()
-        listOf(mascotView, controlView).forEach { v -> v?.let { runCatching { wm.removeView(it) } } }
-        mascotView = null
+        listOf(bodyView, bubbleView, controlView).forEach { v -> v?.let { runCatching { wm.removeView(it) } } }
+        bodyView = null
+        bubbleView = null
         controlView = null
     }
 
@@ -220,22 +235,44 @@ class DelOverlay(private val service: AccessibilityService) {
         setContent(content)
     }
 
-    // ---------------- Del's flight ----------------
+    private fun setTouchable(v: View?, p: WindowManager.LayoutParams, touchable: Boolean, base: Int) {
+        v ?: return
+        p.flags = if (touchable) base else base or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        runCatching { wm.updateViewLayout(v, p) }
+    }
 
-    /** Del rests just above the control button. */
+    // ---------------- positions & flight ----------------
+
+    /** Del rests where you parked him, or just above the control button. */
     private fun homeSpot(): Pair<Int, Int> {
+        parkedAt?.let { return clampBody(it.first, it.second) }
         val (w, h) = screenSize()
         val ctrlX = if (controlView != null) controlParams.x else w - dp(72)
         val ctrlY = if (controlView != null) controlParams.y else h - dp(200)
-        val bodyX = (ctrlX + dp(28) - dp(36)).coerceIn(dp(50), w - dp(50))
-        val bodyY = (ctrlY - dp(56)).coerceIn(dp(140), h - dp(60))
-        return clampMascot(bodyX - bodyCx, bodyY - bodyCy)
+        return clampBody(ctrlX - dp(30), ctrlY - bodySize - dp(6))
     }
 
-    private fun clampMascot(x: Int, y: Int): Pair<Int, Int> {
+    private fun clampBody(x: Int, y: Int): Pair<Int, Int> {
         val (w, h) = screenSize()
-        // The empty margins of Del's window may hang off-screen, but his body stays visible.
-        return x.coerceIn(-bodyCx + dp(40), w - bodyCx - dp(40)) to y.coerceIn(-bodyCy + dp(60), h - bodyCy - dp(50))
+        val kb = OverlayBus.keyboardTop.value
+        val maxY = (kb ?: h) - bodySize - dp(8)
+        return x.coerceIn(-dp(12), w - bodySize + dp(12)) to y.coerceIn(dp(90), maxY.coerceAtLeast(dp(90)))
+    }
+
+    /** Keeps the speech bubble just above Del (or below him near the top of the screen). */
+    private fun placeBubble() {
+        val (w, _) = screenSize()
+        bubbleParams.x = (bodyParams.x + bodySize / 2 - bubbleW / 2).coerceIn(dp(4), w - bubbleW - dp(4))
+        val above = bodyParams.y - bubbleH + dp(10)
+        bubbleParams.y = if (above < dp(40)) bodyParams.y + bodySize - dp(8) else above
+        bubbleView?.let { runCatching { wm.updateViewLayout(it, bubbleParams) } }
+    }
+
+    private fun moveBodyTo(x: Int, y: Int) {
+        bodyParams.x = x
+        bodyParams.y = y
+        bodyView?.let { runCatching { wm.updateViewLayout(it, bodyParams) } }
+        placeBubble()
     }
 
     private fun onFocus(f: FocusPoint?) {
@@ -247,52 +284,193 @@ class DelOverlay(private val service: AccessibilityService) {
         }
         val (w, h) = screenSize()
         val gap = dp(92)
-        val (bodyX, bodyY) = if (f.kind == "launch") {
-            w / 2 to (h * 0.45f).toInt()
+        val (cx, cy) = if (f.kind == "launch") {
+            w / 2 to (h * 0.42f).toInt()
         } else {
-            val bx = if (f.x < w / 2) f.x + gap else f.x - gap
-            val by = if (f.y > h * 0.65f) f.y - gap else f.y + gap
-            bx to by
+            (if (f.x < w / 2) f.x + gap else f.x - gap) to (if (f.y > h * 0.6f) f.y - gap else f.y + gap)
         }
-        val (x, y) = clampMascot(bodyX - bodyCx, bodyY - bodyCy)
+        val (x, y) = clampBody(cx - bodySize / 2, cy - bodySize / 2)
         pointAngle.value = if (f.kind == "launch") null else {
-            val cx = x + bodyCx
-            val cy = y + bodyCy
-            Math.toDegrees(atan2((f.y - cy).toDouble(), (f.x - cx).toDouble())).toFloat()
+            Math.toDegrees(atan2((f.y - (y + bodySize / 2)).toDouble(), (f.x - (x + bodySize / 2)).toDouble())).toFloat()
         }
         flyTo(x, y)
     }
 
-    /** Glides Del's window to (x, y) with a bouncy overshoot, leaning into the motion. */
-    private fun flyTo(x: Int, y: Int, durationMs: Long = 540L) {
-        val v = mascotView ?: return
+    /** Glides Del to (x, y) with a bouncy overshoot, leaning into the motion. */
+    private fun flyTo(x: Int, y: Int, durationMs: Long = 540L, bouncy: Boolean = true) {
+        bodyView ?: return
         flight?.cancel()
-        val startX = mascotParams.x
-        val startY = mascotParams.y
+        val startX = bodyParams.x
+        val startY = bodyParams.y
         if (abs(startX - x) < 4 && abs(startY - y) < 4) return
         val direction = (x - startX).toFloat()
         flight = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = durationMs
-            interpolator = OvershootInterpolator(1.25f)
+            interpolator = if (bouncy) OvershootInterpolator(1.25f) else DecelerateInterpolator(2f)
             addUpdateListener { a ->
                 val f = a.animatedValue as Float
-                mascotParams.x = (startX + (x - startX) * f).toInt()
-                mascotParams.y = (startY + (y - startY) * f).toInt()
+                moveBodyTo((startX + (x - startX) * f).toInt(), (startY + (y - startY) * f).toInt())
                 lean.value = (direction / dp(10)).coerceIn(-18f, 18f) * (1f - a.animatedFraction)
-                runCatching { wm.updateViewLayout(v, mascotParams) }
             }
             start()
         }
     }
 
+    // ---------------- Del's feelings ----------------
+
+    private fun react(line: String, emotion: DelEmotion, holdMs: Long = 2600L) {
+        reactionJob?.cancel()
+        reactionLine.value = line
+        reactionEmotion.value = emotion
+        reactionJob = scope.launch {
+            delay(holdMs)
+            reactionLine.value = ""
+            reactionEmotion.value = null
+        }
+    }
+
+    private fun onTapDel() {
+        react(TAP_LINES.random(), listOf(DelEmotion.LOVE, DelEmotion.HAPPY, DelEmotion.EXCITED).random())
+        // A happy little hop.
+        val (x, y) = bodyParams.x to bodyParams.y
+        flight?.cancel()
+        flight = ValueAnimator.ofFloat(0f, 1f, 0f).apply {
+            duration = 420
+            addUpdateListener { a -> moveBodyTo(x, y - (dp(22) * (a.animatedValue as Float)).toInt()) }
+            start()
+        }
+    }
+
+    private fun onDragDel(dx: Float, dy: Float) {
+        flight?.cancel()
+        moveBodyTo(bodyParams.x + dx.toInt(), bodyParams.y + dy.toInt())
+        lean.value = (dx / 2f).coerceIn(-25f, 25f)
+    }
+
+    /** You let go of Del: he slides a little further, spins if tossed hard, and stays put. */
+    private fun onDropDel(vx: Float, vy: Float) {
+        val speed = hypot(vx, vy)
+        val (tx, ty) = clampBody(bodyParams.x + (vx * 0.12f).toInt(), bodyParams.y + (vy * 0.12f).toInt())
+        parkedAt = tx to ty
+        val tossed = speed > dp(1400)
+        val startX = bodyParams.x
+        val startY = bodyParams.y
+        flight?.cancel()
+        flight = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = if (tossed) 700 else 320
+            interpolator = DecelerateInterpolator(2f)
+            addUpdateListener { a ->
+                val f = a.animatedValue as Float
+                moveBodyTo((startX + (tx - startX) * f).toInt(), (startY + (ty - startY) * f).toInt())
+                lean.value = if (tossed) 360f * f * (if (vx >= 0) 1 else -1) else lean.value * (1f - f)
+            }
+            start()
+        }
+        if (tossed) react(TOSS_LINES.random(), DelEmotion.SURPRISED, 3000)
+        else react(PUSH_LINES.random(), listOf(DelEmotion.CURIOUS, DelEmotion.HAPPY, DelEmotion.SURPRISED).random())
+    }
+
+    /** The keyboard came up: get off it (with an apology) and lift the control button above it. */
+    private fun onKeyboard(top: Int?) {
+        val control = controlView
+        if (top == null) {
+            controlBeforeKeyboard?.let { (x, y) ->
+                controlParams.x = x
+                controlParams.y = y
+                control?.let { runCatching { wm.updateViewLayout(it, controlParams) } }
+            }
+            controlBeforeKeyboard = null
+            if (bodyView != null && OverlayBus.focus.value == null) homeSpot().let { (x, y) -> flyTo(x, y) }
+            return
+        }
+        if (control != null && controlParams.y + control.height > top - dp(8)) {
+            if (controlBeforeKeyboard == null) controlBeforeKeyboard = controlParams.x to controlParams.y
+            controlParams.y = (top - control.height - dp(12)).coerceAtLeast(dp(40))
+            runCatching { wm.updateViewLayout(control, controlParams) }
+        }
+        if (bodyView != null && bodyParams.y + bodySize > top - dp(8)) {
+            val (w, _) = screenSize()
+            // Float up out of the way, to the side opposite the control button.
+            val x = if (controlParams.x > w / 2) dp(16) else w - bodySize - dp(16)
+            val y = (top - bodySize - dp(110)).coerceAtLeast(dp(110))
+            flyTo(x, y, 620L)
+            react(KEYBOARD_LINES.random(), DelEmotion.SAD, 2800)
+        }
+    }
+
+    // ---------------- Del (body + bubble) ----------------
+
     @Composable
-    private fun FlyingDel() {
+    private fun DelBody() {
         val st by OverlayBus.state.collectAsState()
         val leanNow by lean
         val angle by pointAngle
+        val reaction by reactionEmotion
+        val tint = moodColor(st.mood)
+        val touch = Modifier
+            .pointerInput(Unit) { detectTapGestures(onTap = { onTapDel() }) }
+            .pointerInput(Unit) {
+                var lastDx = 0f
+                var lastDy = 0f
+                var lastTime = 0L
+                var vx = 0f
+                var vy = 0f
+                detectDragGestures(
+                    onDragStart = { lastTime = System.nanoTime(); react("Whoa—!", DelEmotion.SURPRISED, 10_000) },
+                    onDragEnd = { onDropDel(vx, vy) },
+                    onDragCancel = { onDropDel(0f, 0f) }
+                ) { change, d ->
+                    change.consume()
+                    val now = System.nanoTime()
+                    val dt = ((now - lastTime) / 1e9f).coerceAtLeast(0.001f)
+                    vx = d.x / dt
+                    vy = d.y / dt
+                    lastTime = now
+                    lastDx = d.x
+                    lastDy = d.y
+                    onDragDel(d.x, d.y)
+                }
+            }
+
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = touch
+                .fillMaxSize()
+                .drawWithContent {
+                    drawContent()
+                    angle?.let { deg ->
+                        val rad = Math.toRadians(deg.toDouble())
+                        val c = center
+                        val r = size.minDimension / 2f
+                        val tip = Offset((c.x + cos(rad) * r).toFloat(), (c.y + sin(rad) * r).toFloat())
+                        val back = r - 16f
+                        val side = Math.toRadians(14.0)
+                        val p = Path().apply {
+                            moveTo(tip.x, tip.y)
+                            lineTo((c.x + cos(rad + side) * back).toFloat(), (c.y + sin(rad + side) * back).toFloat())
+                            lineTo((c.x + cos(rad - side) * back).toFloat(), (c.y + sin(rad - side) * back).toFloat())
+                            close()
+                        }
+                        drawPath(p, tint)
+                    }
+                }
+        ) {
+            DelMascot(
+                state = if (reaction != null) DelamainAvatarState.IDLE else st.mood,
+                emotion = reaction ?: st.emotion,
+                audioAmplitude = st.amplitude,
+                lean = leanNow,
+                modifier = Modifier.size(96.dp)
+            )
+        }
+    }
+
+    @Composable
+    private fun SpeechBubble() {
+        val st by OverlayBus.state.collectAsState()
+        val reactLine by reactionLine
         val tint = moodColor(st.mood)
 
-        // What Del says: the current step while working, then his reply for a few seconds.
         var shownReply by remember { mutableStateOf("") }
         val replyWhenShown = remember { st.lastReply } // don't replay an old reply when Del first appears
         LaunchedEffect(st.lastReply) {
@@ -303,70 +481,27 @@ class DelOverlay(private val service: AccessibilityService) {
             }
         }
         val speech = when {
+            reactLine.isNotBlank() -> reactLine
             st.isBusy && !st.liveStep.isNullOrBlank() -> st.liveStep.orEmpty()
             !st.isBusy -> shownReply
             else -> ""
         }.replace(Regex("[*_`#]"), "").trim()
-        val bubbleAlpha by animateFloatAsState(if (speech.isNotBlank()) 1f else 0f, tween(220), label = "bubble")
+        val alpha by animateFloatAsState(if (speech.isNotBlank()) 1f else 0f, tween(200), label = "bubble")
 
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.size(220.dp, 176.dp)
-        ) {
-            // Speech bubble, in a fixed slot above Del so the window never changes size.
-            Box(
-                contentAlignment = Alignment.BottomCenter,
-                modifier = Modifier
-                    .height(72.dp)
-                    .fillMaxWidth()
-                    .alpha(bubbleAlpha)
-            ) {
-                if (speech.isNotBlank()) {
-                    Text(
-                        text = speech,
-                        color = Color(0xFFEAF6FF),
-                        fontSize = 12.sp,
-                        lineHeight = 15.sp,
-                        maxLines = 3,
-                        modifier = Modifier
-                            .widthIn(max = 210.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xEE111726))
-                            .border(1.dp, tint.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                }
-            }
-            // Del himself, no background, with a pointer aimed at the spot he's about to touch.
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(104.dp)
-                    .drawWithContent {
-                        drawContent()
-                        angle?.let { deg ->
-                            val rad = Math.toRadians(deg.toDouble())
-                            val c = center
-                            val r = size.minDimension / 2f
-                            val tip = Offset((c.x + cos(rad) * r).toFloat(), (c.y + sin(rad) * r).toFloat())
-                            val back = r - 16f
-                            val side = Math.toRadians(14.0)
-                            val p = Path().apply {
-                                moveTo(tip.x, tip.y)
-                                lineTo((c.x + cos(rad + side) * back).toFloat(), (c.y + sin(rad + side) * back).toFloat())
-                                lineTo((c.x + cos(rad - side) * back).toFloat(), (c.y + sin(rad - side) * back).toFloat())
-                                close()
-                            }
-                            drawPath(p, tint)
-                        }
-                    }
-            ) {
-                DelMascot(
-                    state = st.mood,
-                    emotion = st.emotion,
-                    audioAmplitude = st.amplitude,
-                    lean = leanNow,
-                    modifier = Modifier.size(96.dp)
+        Box(contentAlignment = Alignment.BottomCenter, modifier = Modifier.fillMaxSize().alpha(alpha)) {
+            if (speech.isNotBlank()) {
+                Text(
+                    text = speech,
+                    color = Color(0xFFEAF6FF),
+                    fontSize = 12.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 3,
+                    modifier = Modifier
+                        .widthIn(max = 212.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xEE111726))
+                        .border(1.dp, tint.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                 )
             }
         }
@@ -374,25 +509,17 @@ class DelOverlay(private val service: AccessibilityService) {
 
     // ---------------- control button ----------------
 
-    private fun setControlTouchable(touchable: Boolean) {
-        val v = controlView ?: return
-        val base = if (expanded.value) EXPANDED_FLAGS else COLLAPSED_FLAGS
-        controlParams.flags = if (touchable) base else base or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        runCatching { wm.updateViewLayout(v, controlParams) }
-    }
-
     private fun setExpanded(open: Boolean) {
         expanded.value = open
-        setControlTouchable(!OverlayBus.suppressed.value)
         keepControlOnScreen()
     }
 
-    /** Keeps the control (especially the bigger open panel) fully on screen. */
     private fun keepControlOnScreen() {
         val v = controlView ?: return
         val (w, h) = screenSize()
+        val bottomLimit = (OverlayBus.keyboardTop.value ?: h) - v.height - dp(12)
         val nx = controlParams.x.coerceIn(dp(4), (w - v.width - dp(4)).coerceAtLeast(dp(4)))
-        val ny = controlParams.y.coerceIn(dp(40), (h - v.height - dp(24)).coerceAtLeast(dp(40)))
+        val ny = controlParams.y.coerceIn(dp(40), bottomLimit.coerceAtLeast(dp(40)))
         if (nx != controlParams.x || ny != controlParams.y) {
             controlParams.x = nx
             controlParams.y = ny
@@ -404,7 +531,6 @@ class DelOverlay(private val service: AccessibilityService) {
         val v = controlView ?: return
         val (w, h) = screenSize()
         controlParams.x = (controlParams.x + dx.toInt()).coerceIn(0, (w - v.width).coerceAtLeast(0))
-        // Stay in the lower part of the screen, within thumb reach.
         controlParams.y = (controlParams.y + dy.toInt()).coerceIn((h * 0.4f).toInt(), (h - v.height - dp(16)).coerceAtLeast(0))
         runCatching { wm.updateViewLayout(v, controlParams) }
     }
@@ -414,7 +540,7 @@ class DelOverlay(private val service: AccessibilityService) {
         val (w, _) = screenSize()
         controlParams.x = if (controlParams.x + v.width / 2 < w / 2) dp(10) else w - v.width - dp(10)
         runCatching { wm.updateViewLayout(v, controlParams) }
-        if (OverlayBus.focus.value == null) homeSpot().let { (x, y) -> flyTo(x, y, 380L) }
+        if (OverlayBus.focus.value == null && parkedAt == null) homeSpot().let { (x, y) -> flyTo(x, y, 380L) }
     }
 
     private fun openApp() {
@@ -422,6 +548,15 @@ class DelOverlay(private val service: AccessibilityService) {
         service.startActivity(
             Intent(service, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        )
+    }
+
+    /** Opens Delamain's own pop-up text box, so the keyboard types to Del and not the app underneath. */
+    private fun openTyping() {
+        setExpanded(false)
+        service.startActivity(
+            Intent(service, QuickInputActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
         )
     }
 
@@ -436,8 +571,8 @@ class DelOverlay(private val service: AccessibilityService) {
                 moveControlBy(d.x, d.y)
             }
         }
+        val listening = st.liveConversation || st.mood == DelamainAvatarState.LISTENING
         if (!isOpen) {
-            val listening = st.liveConversation || st.mood == DelamainAvatarState.LISTENING
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = drag
@@ -455,130 +590,91 @@ class DelOverlay(private val service: AccessibilityService) {
                 )
             }
         } else {
-            ControlPanel(st, tint, drag)
-        }
-    }
-
-    @Composable
-    private fun ControlPanel(st: OverlaySnapshot, tint: Color, drag: Modifier) {
-        var draft by remember { mutableStateOf("") }
-        Column(
-            modifier = Modifier
-                .width(300.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(Color(0xF20B1020))
-                .border(1.dp, tint.copy(alpha = 0.5f), RoundedCornerShape(24.dp))
-                .padding(10.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = drag.fillMaxWidth()
+            Column(
+                modifier = Modifier
+                    .width(260.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color(0xF20B1020))
+                    .border(1.dp, tint.copy(alpha = 0.5f), RoundedCornerShape(24.dp))
+                    .padding(10.dp)
             ) {
-                Text("Del controls", color = Color(0xFF8FA3B8), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                if (st.isBusy) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(Color(0x33FFB300))
-                            .clickable { OverlayBus.commands.tryEmit(OverlayCommand.StopTask) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Default.Stop, null, tint = Color(0xFFFFB300), modifier = Modifier.size(14.dp))
-                        Text(" Stop", color = Color(0xFFFFB300), fontSize = 12.sp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = drag.fillMaxWidth()
+                ) {
+                    Text("Del", color = Color(0xFF8FA3B8), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    IconChip(Icons.AutoMirrored.Filled.OpenInNew, "Open Delamain") { openApp() }
+                    IconChip(Icons.Default.Remove, "Minimise") { setExpanded(false) }
+                    IconChip(Icons.Default.Close, "Hide") {
+                        dismissed.value = true
+                        hide()
                     }
                 }
-                IconChip(Icons.AutoMirrored.Filled.OpenInNew, "Open Delamain") { openApp() }
-                IconChip(Icons.Default.Remove, "Minimise") { setExpanded(false) }
-                IconChip(Icons.Default.Close, "Hide") {
-                    dismissed.value = true
-                    hide()
+                if (st.partialTranscript.isNotBlank()) {
+                    Text(
+                        "“${st.partialTranscript}”",
+                        color = Color(0xFFEAF6FF),
+                        fontSize = 13.sp,
+                        maxLines = 2,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
                 }
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Color(0xFF111726))
-                    .padding(2.dp)
-            ) {
-                TextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    placeholder = {
-                        Text(
-                            when {
-                                st.partialTranscript.isNotBlank() -> "“${st.partialTranscript}”"
-                                st.liveConversation -> "Listening — just talk"
-                                st.isBusy -> "Add details for Del…"
-                                else -> "Tell Del something…"
-                            },
-                            fontSize = 13.sp,
-                            color = Color(0xFF8FA3B8),
-                            maxLines = 2
-                        )
-                    },
-                    maxLines = 4,
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent,
-                        focusedTextColor = Color(0xFFEAF6FF),
-                        unfocusedTextColor = Color(0xFFEAF6FF)
-                    ),
-                    modifier = Modifier.weight(1f)
-                )
-                IconChip(
-                    if (st.liveConversation) Icons.Default.Stop else Icons.Default.Mic,
-                    "Talk",
-                    highlight = if (st.liveConversation) tint else null
-                ) { OverlayBus.commands.tryEmit(OverlayCommand.ToggleMic) }
-                IconChip(Icons.AutoMirrored.Filled.Send, "Send", enabled = draft.isNotBlank()) {
-                    OverlayBus.commands.tryEmit(OverlayCommand.SendText(draft))
-                    draft = ""
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    BigButton(Icons.Default.Keyboard, if (st.isBusy) "Add details" else "Type", Modifier.weight(1f)) { openTyping() }
+                    BigButton(
+                        if (st.liveConversation) Icons.Default.Stop else Icons.Default.Mic,
+                        if (st.liveConversation) "Stop mic" else "Talk",
+                        Modifier.weight(1f),
+                        highlight = if (listening) tint else null
+                    ) { OverlayBus.commands.tryEmit(OverlayCommand.ToggleMic) }
+                }
+                if (st.isBusy) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    BigButton(Icons.Default.Stop, "Stop task", Modifier.fillMaxWidth(), highlight = Color(0xFFFFB300)) {
+                        OverlayBus.commands.tryEmit(OverlayCommand.StopTask)
+                    }
                 }
             }
         }
     }
 
     @Composable
-    private fun IconChip(
-        icon: ImageVector,
-        label: String,
-        enabled: Boolean = true,
-        highlight: Color? = null,
-        onClick: () -> Unit
-    ) {
+    private fun BigButton(icon: ImageVector, label: String, modifier: Modifier, highlight: Color? = null, onClick: () -> Unit) {
+        Row(
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = modifier
+                .clip(RoundedCornerShape(18.dp))
+                .background(highlight?.copy(alpha = 0.22f) ?: Color(0x1FFFFFFF))
+                .clickable { onClick() }
+                .padding(vertical = 12.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = highlight ?: Color(0xFFEAF6FF), modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(label, color = highlight ?: Color(0xFFEAF6FF), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+
+    @Composable
+    private fun IconChip(icon: ImageVector, label: String, onClick: () -> Unit) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(36.dp)
+                .size(34.dp)
                 .clip(CircleShape)
-                .background(highlight?.copy(alpha = 0.25f) ?: Color(0x1FFFFFFF))
-                .clickable(enabled = enabled) { onClick() }
+                .background(Color(0x1FFFFFFF))
+                .clickable { onClick() }
         ) {
-            Icon(
-                icon,
-                contentDescription = label,
-                tint = when {
-                    !enabled -> Color(0xFF55606E)
-                    highlight != null -> highlight
-                    else -> Color(0xFFEAF6FF)
-                },
-                modifier = Modifier.size(18.dp)
-            )
+            Icon(icon, contentDescription = label, tint = Color(0xFFEAF6FF), modifier = Modifier.size(17.dp))
         }
     }
 
     // ---------------- tap ripple ----------------
 
-    /** A short expanding ring where Del touched the screen. */
     private fun showRipple(p: FocusPoint) {
-        if (mascotView == null) return
+        if (bodyView == null) return
         val size = dp(84)
         val lp = WindowManager.LayoutParams(
             size, size,
@@ -631,14 +727,40 @@ class DelOverlay(private val service: AccessibilityService) {
         /** How long Del stays around after a task, so you can follow up. */
         private const val LINGER_MS = 10 * 60 * 1000L
 
-        private const val COLLAPSED_FLAGS =
+        private const val NOT_FOCUSABLE_BASE =
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+
+        private const val CONTROL_FLAGS =
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
 
-        // Open panel: focusable so the text box can bring up the keyboard; touches outside still reach the app.
-        private const val EXPANDED_FLAGS =
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        private val KEYBOARD_LINES = listOf(
+            "Oops! Beep-boop, scooting off your keys!",
+            "Sorry! Didn't mean to sit on your keyboard.",
+            "Whoops, making room. Type away!",
+            "Pardon my circuits, moving over!",
+            "My bad! I'll float up here."
+        )
+        private val TAP_LINES = listOf(
+            "Hehe, that tickles!",
+            "Boop! You found my button.",
+            "Hi! Need something?",
+            "Beep? Beep beep!",
+            "*happy robot noises*"
+        )
+        private val PUSH_LINES = listOf(
+            "Okay okay, I'll hang out here!",
+            "New spot unlocked!",
+            "Hey! …Fine, it's a nice view.",
+            "Scooting!",
+            "Got it, out of your way."
+        )
+        private val TOSS_LINES = listOf(
+            "Wheeeee!",
+            "Whoa, I'm dizzy…",
+            "Was that a robot toss?!",
+            "Zoom! Okay, I landed."
+        )
     }
 }

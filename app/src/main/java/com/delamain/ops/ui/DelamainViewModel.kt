@@ -567,6 +567,12 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     fun denyPendingAction() { approvalGate?.complete(ApprovalChoice.DENY) }
 
     private suspend fun runAndAudit(evaluated: EvaluatedAction): ToolOutcome {
+        // Keep the cadence natural: Del finishes saying what he's about to do, then does it.
+        if (evaluated.action.type !in QUIET_ACTIONS) {
+            if (voiceOn()) voiceController.awaitQuiet()
+            // Voice off: still give you a beat to read Del's speech bubble before he acts.
+            else if (!com.delamain.ops.bridge.OverlayBus.appVisible.value) kotlinx.coroutines.delay(500)
+        }
         val acting = evaluated.tier != ActionTier.TIER_1_AUTO || evaluated.action.type == ActionType.LOOK_AT_SCREEN
         if (acting) _uiState.update { it.copy(avatarState = DelamainAvatarState.WORKING) }
         val touchesScreen = evaluated.action.type in setOf(
@@ -825,6 +831,12 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             ActionType.PLACE_CALL,
             ActionType.INSTALL_PLAY_APP,
             ActionType.UNINSTALL_APP
+        )
+
+        /** Behind-the-scenes actions that don't need to wait for Del to finish talking. */
+        private val QUIET_ACTIONS = setOf(
+            ActionType.SAVE_MEMORY, ActionType.READ_APP_SKILL, ActionType.SAVE_APP_SKILL,
+            ActionType.DRAFT_MESSAGE, ActionType.READ_NOTIFICATIONS
         )
 
         /** Actions after which Claude automatically gets a fresh screenshot. */

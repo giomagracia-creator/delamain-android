@@ -42,6 +42,9 @@ object OverlayBus {
     /** A ripple to draw where Del just touched. */
     val tapFx = MutableSharedFlow<FocusPoint>(extraBufferCapacity = 4)
 
+    /** Top edge (screen pixels) of the on-screen keyboard, or null when no keyboard is showing. */
+    val keyboardTop = MutableStateFlow<Int?>(null)
+
     /** True while the Delamain app itself is on screen; the bubble stays hidden then. */
     val appVisible = MutableStateFlow(false)
 

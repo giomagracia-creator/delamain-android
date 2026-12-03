@@ -20,6 +20,13 @@ class DelamainAccessibilityService : AccessibilityService() {
 
     private var overlay: DelOverlay? = null
 
+    /** Tells the floating Del where the keyboard is, so he can get out of its way. */
+    private fun updateKeyboardState() {
+        val ime = windows.firstOrNull { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        val top = ime?.let { w -> android.graphics.Rect().also { w.getBoundsInScreen(it) }.top }
+        if (OverlayBus.keyboardTop.value != top) OverlayBus.keyboardTop.value = top
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -28,6 +35,11 @@ class DelamainAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         try {
+            if (event?.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+                event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            ) {
+                updateKeyboardState()
+            }
             val pkg = event?.packageName?.toString() ?: return
             if (PolicyEngine.isPackageBlocked(pkg)) {
                 latestScreenPackage = "BLOCKED_SENSITIVE_APP"
