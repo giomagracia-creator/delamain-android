@@ -12,3 +12,7 @@ app/build
 *.keystore
 .vercel
 node_modules
+
+# Signing keys never go in the repo
+*.jks
+*.keystore

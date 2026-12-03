@@ -19,6 +19,22 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Permanent release key: CI decodes it from repo secrets into app/release.jks.
+    // Without those secrets the build falls back to the debug key so it never breaks.
+    val releaseKeystore = rootProject.file("app/release.jks")
+    val hasReleaseKey = releaseKeystore.exists() && !System.getenv("DELAMAIN_KEYSTORE_PASSWORD").isNullOrBlank()
+
+    signingConfigs {
+        create("release") {
+            if (hasReleaseKey) {
+                storeFile = releaseKeystore
+                storePassword = System.getenv("DELAMAIN_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("DELAMAIN_KEY_ALIAS").orEmpty().ifBlank { "delamain" }
+                keyPassword = System.getenv("DELAMAIN_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -26,8 +42,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Uses debug signing key by default for personal sideloading when no custom keystore is configured.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseKey) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
         }
     }
 

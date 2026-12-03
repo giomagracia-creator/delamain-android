@@ -28,8 +28,27 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Restore release signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.DELAMAIN_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > app/release.jks
+            echo "Signing with the permanent Delamain release key."
+          else
+            echo "::warning::DELAMAIN_KEYSTORE_B64 secret not set; signing with a temporary debug key."
+          fi
+
       - name: Build Delamain Ops APK
+        env:
+          DELAMAIN_KEYSTORE_PASSWORD: ${{ secrets.DELAMAIN_KEYSTORE_PASSWORD }}
+          DELAMAIN_KEY_ALIAS: ${{ secrets.DELAMAIN_KEY_ALIAS }}
         run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Show signing certificate
+        run: |
+          APKSIGNER=$(ls $ANDROID_HOME/build-tools/*/apksigner | tail -1)
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk | grep -i "SHA-256" || true
 
       - name: Rename APK for stable download URL
         run: cp app/build/outputs/apk/release/app-release.apk delamain-ops-latest.apk
