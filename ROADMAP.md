@@ -16,7 +16,7 @@ Delamain is one harness on the phone: Claude is the brain, the phone is the body
 - Policy rewrite: exact package blocklist + whole-word name matching (no more "wallet"/"otp" false positives), never types or sends verification codes, editable extra blocklist in Brain.
 - Approval requests pop a heads-up notification when you're in another app.
 
-## Phase 2b — Floating mascot and live view
+## Phase 2b — Floating mascot and live view ✅ built (v2.1)
 - Floating mascot overlay (accessibility overlay) that flies to each action, with a one-line narration bubble; tap for reasoning and alternative options.
 - Hybrid vision: step mode by default; asks to go live (MediaProjection screen share, change-detected frames) when stuck.
 - Editable blocked-apps list replacing keyword matching.
@@ -31,7 +31,7 @@ Delamain is one harness on the phone: Claude is the brain, the phone is the body
 - New project → Delamain creates a private GitHub repo from a standard template (README, docs/, tasks.md, decisions.md) and records it in delamain-brain, so every agent works from the same place.
 - Uses a fine-grained GitHub token stored only on the phone.
 
-## Phase 5 — App skills (driving other AI apps)
+## Phase 5 — App skills (driving other AI apps) ✅ first version (v2.2): local playbooks, auto-attach, learn mode, Brain editor
 - One playbook per app in delamain-brain/skills/ (grok.md, grok-bot.md, chatgpt.md, gemini.md…): where buttons are, how to switch accounts, start new chats, attach files, read answers, pick models/modes.
 - Claude reads the playbook before driving that app and updates it after each run with what worked and what changed.
 - "Learn this app" mode: Delamain explores an app's screens with you watching and writes the first draft of its playbook.

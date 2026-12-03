@@ -89,6 +89,8 @@ object PolicyEngine {
             ActionType.LOOK_AT_SCREEN,
             ActionType.UI_WAIT,
             ActionType.DRAFT_MESSAGE,
+            ActionType.READ_APP_SKILL,
+            ActionType.SAVE_APP_SKILL,
             ActionType.SAVE_MEMORY -> EvaluatedAction(action, ActionTier.TIER_1_AUTO, "Looking or remembering only.")
 
             ActionType.SEND_SMS,

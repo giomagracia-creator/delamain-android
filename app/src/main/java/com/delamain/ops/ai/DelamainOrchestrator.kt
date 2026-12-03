@@ -173,6 +173,12 @@ class DelamainOrchestrator(
           After every action you automatically get a fresh look at the screen — check it worked before moving on.
           Element numbers change after every look; only use numbers from the latest one.
         - If something isn't visible, scroll before giving up. If a screen is loading, use wait.
+        - App skills: when you open an app, your playbook for it is attached to the result. Follow it, but trust the
+          screen over the playbook. After a task, if you found where something is or a faster route, save ONE short
+          tip with save_app_skill. If a playbook note was wrong, save the correction.
+        - "Learn <app>": open it, visit its main tabs and menus (look, tap, back), find how to start a chat, attach
+          files, switch accounts/bots/modes and read answers, then save a full playbook with save_app_skill mode=replace.
+          Don't send any messages or change settings while exploring.
         - For maps, directions, web pages, email or SMS drafts, open_link is fastest, e.g. "geo:0,0?q=Costco",
           "google.navigation:q=Costco", "https://…". Then look_at_screen to confirm.
         - Before each action, say one short, friendly spoken-style line about what you're doing ("Opening Grok now!",

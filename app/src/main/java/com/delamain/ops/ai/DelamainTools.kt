@@ -115,6 +115,27 @@ object DelamainTools {
         ) { ProposedAction(type = ActionType.READ_CALL_LOG, target = "calls") },
 
         ToolSpec(
+            "read_app_skill", ActionType.READ_APP_SKILL,
+            "Read your playbook for an app (where things are, how to do common jobs). It's also added automatically when you open the app.",
+            listOf(Param("app", "App name or package, e.g. Grok"))
+        ) { ProposedAction(type = ActionType.READ_APP_SKILL, target = it.str("app")) },
+
+        ToolSpec(
+            "save_app_skill", ActionType.SAVE_APP_SKILL,
+            "Save what you learned about driving an app. mode=add appends one short dated tip (default). mode=replace rewrites the whole playbook (use after a full 'learn this app' exploration: layout, navigation, accounts, how to send prompts, how to read answers, common jobs).",
+            listOf(
+                Param("app", "App name or package"),
+                Param("content", "The tip (add) or the full playbook in markdown (replace)"),
+                Param("mode", "add or replace", required = false)
+            )
+        ) {
+            ProposedAction(
+                type = ActionType.SAVE_APP_SKILL, target = it.str("app"),
+                payload = it.str("content"), accountLabel = it.str("mode").ifBlank { "add" }
+            )
+        },
+
+        ToolSpec(
             "draft_message", ActionType.DRAFT_MESSAGE,
             "Show the user a draft of a text, reply or email before anything is sent to a real person. Always do this first; only send after the user says send in a later message.",
             listOf(

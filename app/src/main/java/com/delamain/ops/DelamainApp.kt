@@ -11,6 +11,8 @@ class DelamainApp : Application() {
 
     lateinit var vault: SecureVault
         private set
+    lateinit var skills: com.delamain.ops.data.SkillStore
+        private set
 
     lateinit var database: DelamainDatabase
         private set
@@ -26,6 +28,7 @@ class DelamainApp : Application() {
         instance = this
         installCrashCatcher()
         vault = SecureVault(this)
+        skills = com.delamain.ops.data.SkillStore(this)
         vault.purgeLegacyKeys()
         com.delamain.ops.bridge.PolicyEngine.userBlockedPackages = vault.blockedPackages
         database = DelamainDatabase(this)

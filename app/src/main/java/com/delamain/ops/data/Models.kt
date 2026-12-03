@@ -44,6 +44,8 @@ enum class ActionType {
     LOOK_AT_SCREEN,
     OPEN_LINK,
     DRAFT_MESSAGE,
+    READ_APP_SKILL,
+    SAVE_APP_SKILL,
     UI_TAP_ELEMENT,
     UI_TAP_POINT,
     UI_SWIPE,

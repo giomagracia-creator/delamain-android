@@ -336,6 +336,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         turnDrafts.clear()
         narrated.clear()
         midTaskNotes.clear()
+        skillsShownThisTurn.clear()
         voiceController.stopSpeaking()
         com.delamain.ops.bridge.OverlayBus.lastActivityAt.value = System.currentTimeMillis()
         _uiState.update {
@@ -509,6 +510,8 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     /** Drafts created during the turn that's running now (only sendable after the user replies). */
     private val turnDrafts = mutableListOf<Draft>()
     @Volatile private var userTurnText = ""
+    /** Apps whose playbook was already attached during the current task. */
+    private val skillsShownThisTurn = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     private suspend fun askUser(evaluated: EvaluatedAction, alwaysAsk: Boolean): ApprovalChoice {
         val gate = CompletableDeferred<ApprovalChoice>()
@@ -558,7 +561,14 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         if (evaluated.action.type in LOOK_AFTER && screen != null) {
             if (evaluated.action.type != ActionType.LOOK_AT_SCREEN) screen.settle()
             val look = screen.observe()
-            return ToolOutcome("$detail\n\n${look.description}", isError = outcome.isFailure, image = look.image)
+            val front = look.description.lineSequence().firstOrNull()?.removePrefix("App in front:")?.trim().orEmpty()
+            val playbook = if (front.isNotEmpty() && front != "unknown" && front !in skillsShownThisTurn) {
+                app.skills.forPackage(front)?.let { skill ->
+                    skillsShownThisTurn.add(front)
+                    "\n\n=== Your playbook for ${skill.title} (trust the screen if they disagree) ===\n${skill.content}"
+                }.orEmpty()
+            } else ""
+            return ToolOutcome("$detail\n\n${look.description}$playbook", isError = outcome.isFailure, image = look.image)
         }
         return ToolOutcome(detail, isError = outcome.isFailure)
     }
@@ -639,6 +649,22 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             ).getOrThrow()
             ActionType.OPEN_LINK -> bridge.openLink(action.target).getOrThrow()
             ActionType.DRAFT_MESSAGE -> "Draft recorded."
+            ActionType.READ_APP_SKILL -> {
+                val skill = app.skills.find(action.target)
+                    ?: bridge.findInstalledPackage(action.target)?.let { app.skills.forPackage(it) }
+                skill?.let { "Playbook for ${it.title}:\n${it.content}" }
+                    ?: "No playbook for ${action.target} yet. Explore it and save one with save_app_skill."
+            }
+            ActionType.SAVE_APP_SKILL -> {
+                val existing = app.skills.find(action.target)
+                val pkg = existing?.packageName
+                    ?: bridge.findInstalledPackage(action.target)
+                    ?: action.target.trim()
+                require(action.payload.isNotBlank()) { "Nothing to save." }
+                val replace = action.accountLabel.equals("replace", ignoreCase = true)
+                app.skills.save(pkg, existing?.title ?: action.target.trim().replaceFirstChar { it.uppercase() }, action.payload, replace)
+                if (replace) "Playbook for ${existing?.title ?: action.target} saved." else "Tip saved to the ${existing?.title ?: action.target} playbook."
+            }
             ActionType.LOOK_AT_SCREEN -> {
                 accessibility()
                 "Here's the screen."
@@ -678,6 +704,16 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         db.deleteMemory(id)
         refreshLocalStores()
     }
+
+    // ---- App skills (Brain tab) ----
+
+    fun skillList(): List<com.delamain.ops.data.AppSkill> = app.skills.all()
+
+    fun saveSkillText(packageName: String, title: String, body: String) {
+        app.skills.overwrite(packageName, "# $title\npackage: $packageName\n\n${body.trim()}\n")
+    }
+
+    fun deleteSkill(packageName: String) = app.skills.delete(packageName)
 
     fun clearChat() {
         db.clearChatHistory()

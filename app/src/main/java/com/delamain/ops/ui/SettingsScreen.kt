@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -61,6 +62,9 @@ fun SettingsScreen(
     onRequestCorePermissions: () -> Unit,
     onClearChat: () -> Unit,
     onTestVoice: () -> Unit,
+    loadSkills: () -> List<com.delamain.ops.data.AppSkill> = { emptyList() },
+    onSaveSkill: (String, String, String) -> Unit = { _, _, _ -> },
+    onDeleteSkill: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -154,6 +158,66 @@ fun SettingsScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+        }
+
+        item {
+            var skillsVersion by remember { mutableStateOf(0) }
+            val skillList = remember(skillsVersion) { loadSkills() }
+            var openSkill by remember { mutableStateOf<String?>(null) }
+            SectionCard(title = "APP SKILLS") {
+                Text(
+                    text = "Del's playbooks for driving your apps. Del reads one whenever it opens that app and adds tips as it learns. Tip: say \"Learn Grok\" and Del will explore the app and write its playbook.",
+                    color = DelamainTextMuted,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                skillList.forEach { skill ->
+                    val isOpen = openSkill == skill.packageName
+                    Text(
+                        text = (if (isOpen) "▾ " else "▸ ") + skill.title,
+                        color = if (isOpen) DelamainCyan else DelamainTextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { openSkill = if (isOpen) null else skill.packageName }
+                            .padding(vertical = 8.dp)
+                    )
+                    if (isOpen) {
+                        var body by remember(skill.packageName, skillsVersion) { mutableStateOf(skill.content) }
+                        OutlinedTextField(
+                            value = body,
+                            onValueChange = { body = it },
+                            label = { Text(skill.packageName) },
+                            minLines = 6,
+                            maxLines = 18,
+                            textStyle = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    onSaveSkill(skill.packageName, skill.title, body)
+                                    skillsVersion++
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = DelamainCyan, contentColor = ObsidianBg)
+                            ) { Text("Save") }
+                            OutlinedButton(
+                                onClick = {
+                                    onDeleteSkill(skill.packageName)
+                                    openSkill = null
+                                    skillsVersion++
+                                },
+                                border = BorderStroke(1.dp, DelamainAmber)
+                            ) { Text("Delete", color = DelamainAmber) }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+                }
+                if (skillList.isEmpty()) {
+                    Text("No playbooks yet.", color = DelamainTextMuted, style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
 

@@ -156,6 +156,9 @@ class MainActivity : ComponentActivity() {
                             onRequestCorePermissions = requestPermissions,
                             onClearChat = vm::clearChat,
                             onTestVoice = vm::testVoice,
+                            loadSkills = vm::skillList,
+                            onSaveSkill = vm::saveSkillText,
+                            onDeleteSkill = vm::deleteSkill,
                             modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding).imePadding()
                         )
                     }
