@@ -96,6 +96,14 @@ fun SettingsScreen(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 SecretKeyField("Anthropic API key", anthropicKey) { anthropicKey = it; savedNotice = false }
+                if (vault.encryptionUnavailable) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Secure storage isn't available on this phone right now, so your key is kept in memory only and won't be saved. You'll need to paste it again after Del restarts.",
+                        color = DelamainAmber,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
                 Spacer(modifier = Modifier.height(8.dp))
                 Text("Model", color = DelamainTextPrimary, fontWeight = FontWeight.SemiBold)
                 Spacer(modifier = Modifier.height(4.dp))

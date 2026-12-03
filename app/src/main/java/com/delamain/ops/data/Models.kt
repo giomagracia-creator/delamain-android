@@ -45,6 +45,7 @@ enum class ActionType {
     OPEN_LINK,
     DRAFT_MESSAGE,
     READ_APP_SKILL,
+    READ_NOTIFICATIONS,
     SAVE_APP_SKILL,
     UI_TAP_ELEMENT,
     UI_TAP_POINT,

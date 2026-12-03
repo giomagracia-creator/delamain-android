@@ -103,6 +103,12 @@ object DelamainTools {
         ) { ProposedAction(type = ActionType.UI_WAIT, target = it.str("seconds")) },
 
         ToolSpec(
+            "read_notifications", ActionType.READ_NOTIFICATIONS,
+            "Read the most recent incoming notifications (texts, chats, emails) with their reply keys. Only when the task needs them.",
+            emptyList()
+        ) { ProposedAction(type = ActionType.READ_NOTIFICATIONS, target = "notifications") },
+
+        ToolSpec(
             "read_recent_sms", ActionType.READ_RECENT_SMS,
             "Read the most recent SMS messages on the phone.",
             emptyList()

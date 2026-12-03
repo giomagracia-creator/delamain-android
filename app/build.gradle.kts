@@ -13,8 +13,8 @@ android {
         applicationId = "com.delamain.ops"
         minSdk = 29
         targetSdk = 35
-        versionCode = 17
-        versionName = "2.3.0-beta2"
+        versionCode = 18
+        versionName = "2.3.0-beta3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

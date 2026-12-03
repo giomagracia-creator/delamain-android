@@ -11,26 +11,40 @@ import androidx.security.crypto.MasterKey
  */
 class SecureVault(context: Context) {
 
-    private val prefs: SharedPreferences = try {
-        val masterKey = MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        EncryptedSharedPreferences.create(
-            context,
-            "delamain_secure_vault",
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
-    } catch (_: Exception) {
-        context.getSharedPreferences("delamain_secure_vault_fallback", Context.MODE_PRIVATE)
+    /** Encrypted storage, or null if Android's keystore isn't usable right now. */
+    private val secure: SharedPreferences? = openEncrypted(context)
+        ?: run {
+            // A corrupted encrypted file is the usual cause: reset it once and try again.
+            runCatching { context.deleteSharedPreferences(SECURE_FILE) }
+            openEncrypted(context)
+        }
+
+    /** True when encrypted storage failed; the API key is then kept in memory only and must be re-entered after a restart. */
+    val encryptionUnavailable: Boolean get() = secure == null
+
+    /**
+     * Non-secret settings (model, voice, toggles). Uses encrypted storage when available; otherwise a plain
+     * settings file, which never holds the API key.
+     */
+    private val prefs: SharedPreferences = secure
+        ?: context.getSharedPreferences("delamain_settings_plain", Context.MODE_PRIVATE)
+
+    /** Session-only copy of the key when encryption is unavailable. */
+    @Volatile private var memoryOnlyKey: String = ""
+
+    init {
+        // Earlier versions could fall back to an unencrypted file that might contain the API key: wipe it.
+        runCatching { context.deleteSharedPreferences("delamain_secure_vault_fallback") }
     }
 
     // --- Claude brain ---
 
     var anthropicApiKey: String
-        get() = prefs.getString(KEY_ANTHROPIC, "").orEmpty()
-        set(value) = prefs.edit().putString(KEY_ANTHROPIC, value.trim()).apply()
+        get() = secure?.getString(KEY_ANTHROPIC, "").orEmpty().ifBlank { memoryOnlyKey }
+        set(value) {
+            val v = value.trim()
+            if (secure != null) secure.edit().putString(KEY_ANTHROPIC, v).apply() else memoryOnlyKey = v
+        }
 
     val hasApiKey: Boolean
         get() = anthropicApiKey.isNotBlank()
@@ -82,6 +96,21 @@ class SecureVault(context: Context) {
     }
 
     companion object {
+        private const val SECURE_FILE = "delamain_secure_vault"
+
+        private fun openEncrypted(context: Context): SharedPreferences? = runCatching {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            EncryptedSharedPreferences.create(
+                context,
+                SECURE_FILE,
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        }.getOrNull()
+
         const val DEFAULT_MODEL = "claude-sonnet-5-5"
         val MODEL_CHOICES = listOf(
             "claude-sonnet-5-5" to "Sonnet 5.5 · fast, everyday",

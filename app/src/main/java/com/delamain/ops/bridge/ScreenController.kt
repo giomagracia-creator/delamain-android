@@ -162,6 +162,52 @@ class ScreenController(private val service: DelamainAccessibilityService) {
         }
     }.getOrNull()
 
+    /**
+     * The visible label (text or description) of what an action would tap, plus the app in front.
+     * Used to hold taps on buttons that act for real (Post, Delete, Pay…) until the user says go ahead.
+     */
+    fun tapLabelFor(type: com.delamain.ops.data.ActionType, target: String): Pair<String, String> {
+        val pkg = service.rootInActiveWindow?.packageName?.toString().orEmpty()
+        val label = runCatching {
+            when (type) {
+                com.delamain.ops.data.ActionType.UI_TAP_ELEMENT -> {
+                    val id = target.toDoubleOrNull()?.toInt()
+                    id?.let { elements[it] }?.let { describeWithParents(it.node) }
+                }
+                com.delamain.ops.data.ActionType.UI_TAP_POINT -> {
+                    val v = target.split(',').mapNotNull { it.trim().toFloatOrNull() }
+                    if (v.size >= 2) {
+                        val x = (v[0] * scale).toInt()
+                        val y = (v[1] * scale).toInt()
+                        // Smallest known element under the point.
+                        elements.values.filter { it.bounds.contains(x, y) }
+                            .minByOrNull { it.bounds.width() * it.bounds.height() }
+                            ?.let { describeWithParents(it.node) }
+                    } else null
+                }
+                com.delamain.ops.data.ActionType.UI_TAP_TEXT -> target
+                else -> null
+            }
+        }.getOrNull().orEmpty()
+        return label to pkg
+    }
+
+    /** Text + description of a node and its nearest clickable parent (icons often carry the label on the parent). */
+    private fun describeWithParents(node: AccessibilityNodeInfo): String {
+        val parts = mutableListOf<String>()
+        var n: AccessibilityNodeInfo? = node
+        var hops = 0
+        while (n != null && hops < 3) {
+            n.text?.toString()?.let { parts.add(it) }
+            n.contentDescription?.toString()?.let { parts.add(it) }
+            n.viewIdResourceName?.substringAfterLast('/')?.let { parts.add(it.replace('_', ' ')) }
+            if (n.isClickable && parts.isNotEmpty()) break
+            n = n.parent
+            hops++
+        }
+        return parts.joinToString(" ").take(160)
+    }
+
     // ---------------- Hands ----------------
 
     private fun guardForeground(): Result<Unit> {
