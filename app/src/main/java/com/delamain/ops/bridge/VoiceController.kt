@@ -81,6 +81,15 @@ class VoiceController(
         }
     }
 
+    /**
+     * Forwards a 0..1 loudness level to the UI. Inside RecognitionListener, a bare call to
+     * onRmsChanged(...) resolves to the listener's own method of the same name, so the
+     * constructor callback must be reached through this helper.
+     */
+    private fun emitLevel(level: Float) {
+        this.onRmsChanged.invoke(if (level.isNaN()) 0f else level)
+    }
+
     private fun startListeningOnMain() {
         run {
             stopSpeaking()
@@ -105,19 +114,19 @@ class VoiceController(
 
                     override fun onRmsChanged(rmsdB: Float) {
                         val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
-                        onRmsChanged(normalized)
+                        emitLevel(normalized)
                     }
 
                     override fun onBufferReceived(buffer: ByteArray?) = Unit
 
                     override fun onEndOfSpeech() {
                         onListeningStateChanged(false)
-                        onRmsChanged(0f)
+                        emitLevel(0f)
                     }
 
                     override fun onError(error: Int) {
                         onListeningStateChanged(false)
-                        onRmsChanged(0f)
+                        emitLevel(0f)
                         val message = when (error) {
                             SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_CLIENT,
                             SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> null
@@ -131,7 +140,7 @@ class VoiceController(
 
                     override fun onResults(results: Bundle?) {
                         onListeningStateChanged(false)
-                        onRmsChanged(0f)
+                        emitLevel(0f)
                         val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull()
                             ?.trim()
