@@ -20,9 +20,26 @@ import kotlin.math.sqrt
  * every 20 ms so the mascot's mouth moves with the sound.
  */
 class RobotVoicePlayer(
+    private val style: Style = Style.BOY,
     private val onLevel: (Float) -> Unit,
     private val onFinished: () -> Unit
 ) {
+    /** Effect settings for each voice. */
+    enum class Style(
+        val ringHz: Double,
+        val ringMix: Double,
+        val combMs: Double,
+        val combFeedback: Float,
+        val crushLevels: Float,
+        val wobbleHz: Double,
+        val wobbleDepth: Double
+    ) {
+        /** Cute robot boy: light buzz, bright short shimmer, a gentle sing-song wobble. */
+        BOY(ringHz = 150.0, ringMix = 0.2, combMs = 2.6, combFeedback = 0.3f, crushLevels = 900f, wobbleHz = 5.5, wobbleDepth = 0.12),
+        /** Chibi: stronger, lower buzz and a longer metallic ring. */
+        CHIBI(ringHz = 95.0, ringMix = 0.32, combMs = 4.2, combFeedback = 0.38f, crushLevels = 640f, wobbleHz = 0.0, wobbleDepth = 0.0)
+    }
+
     @Volatile private var stopped = false
     private var track: AudioTrack? = null
 
@@ -93,18 +110,20 @@ class RobotVoicePlayer(
     }
 
     private fun robotize(input: FloatArray, rate: Int): ShortArray {
-        val ringHz = 95.0
-        val ringMix = 0.32
-        val combDelay = (rate * 0.0042).toInt().coerceAtLeast(1) // ~4 ms → bright metallic ring
-        val combFeedback = 0.38f
-        val crushLevels = 640f
+        val ringHz = style.ringHz
+        val ringMix = style.ringMix
+        val combDelay = (rate * style.combMs / 1000.0).toInt().coerceAtLeast(1) // short delay → metallic ring
+        val combFeedback = style.combFeedback
+        val crushLevels = style.crushLevels
 
         val out = FloatArray(input.size)
         var peak = 0.0001f
         for (n in input.indices) {
             val x = input[n]
             val ring = (x * sin(2.0 * PI * ringHz * n / rate)).toFloat()
-            var y = (x * (1 - ringMix) + ring * ringMix).toFloat()
+            // Slow amplitude wobble gives a playful, bouncy "robot kid" lilt.
+            val wobble = 1.0 - style.wobbleDepth * (0.5 + 0.5 * sin(2.0 * PI * style.wobbleHz * n / rate))
+            var y = ((x * (1 - ringMix) + ring * ringMix) * wobble).toFloat()
             if (n >= combDelay) y += out[n - combDelay] * combFeedback
             y = (y * crushLevels).roundToInt() / crushLevels
             out[n] = y

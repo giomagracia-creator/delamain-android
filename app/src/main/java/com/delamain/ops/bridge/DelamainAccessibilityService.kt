@@ -24,13 +24,17 @@ class DelamainAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val pkg = event?.packageName?.toString() ?: return
-        if (PolicyEngine.isPackageBlocked(pkg)) {
-            latestScreenPackage = "BLOCKED_SENSITIVE_APP"
-            latestScreenSummary = ""
-            return
+        try {
+            val pkg = event?.packageName?.toString() ?: return
+            if (PolicyEngine.isPackageBlocked(pkg)) {
+                latestScreenPackage = "BLOCKED_SENSITIVE_APP"
+                latestScreenSummary = ""
+                return
+            }
+            latestScreenPackage = pkg
+        } catch (_: Exception) {
+            // An odd event must never take the service down (Android then leaves it "stuck").
         }
-        latestScreenPackage = pkg
     }
 
     override fun onInterrupt() = Unit

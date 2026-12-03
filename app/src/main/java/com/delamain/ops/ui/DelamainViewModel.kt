@@ -62,7 +62,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
     private val _uiState = MutableStateFlow(
         DelamainUiState(
-            messages = db.getRecentChatMessages(),
+            messages = emptyList(),
             memories = db.getMemories(),
             incomingEvents = db.getRecentIncomingEvents(),
             auditLog = db.getAuditLog()
@@ -95,6 +95,15 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
     init {
         DelamainNotificationListener.onNewEventCallback = { refreshLocalStores() }
+        app.takeLastCrashReport()?.let { report ->
+            val note = ChatMessage(
+                role = "system",
+                content = "⚠️ Delamain crashed last time. Tap Copy and paste this to Claude so it can be fixed:\n\n" +
+                    report.lines().take(30).joinToString("\n")
+            )
+            db.saveChatMessage(note)
+        }
+        _uiState.update { it.copy(messages = db.getRecentChatMessages()) }
         if (_uiState.value.messages.isEmpty()) {
             val welcome = ChatMessage(
                 role = "delamain",

@@ -24,6 +24,7 @@ class DelamainApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        installCrashCatcher()
         vault = SecureVault(this)
         vault.purgeLegacyKeys()
         com.delamain.ops.bridge.PolicyEngine.userBlockedPackages = vault.blockedPackages
@@ -36,7 +37,39 @@ class DelamainApp : Application() {
         )
     }
 
+    /**
+     * Saves the stack trace of any crash to a file before Android closes the app, so the next launch
+     * can show it in the chat (with a Copy button) instead of it vanishing.
+     */
+    private fun installCrashCatcher() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching {
+                val report = buildString {
+                    appendLine("Delamain ${packageManager.getPackageInfo(packageName, 0).versionName} crashed")
+                    appendLine("Thread: ${thread.name}")
+                    appendLine("Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT}), ${android.os.Build.MODEL}")
+                    appendLine()
+                    append(android.util.Log.getStackTraceString(error))
+                }
+                java.io.File(filesDir, CRASH_FILE).writeText(report.take(8000))
+            }
+            previous?.uncaughtException(thread, error)
+        }
+    }
+
+    /** Returns and clears the report from the last crash, if there was one. */
+    fun takeLastCrashReport(): String? {
+        val file = java.io.File(filesDir, CRASH_FILE)
+        if (!file.exists()) return null
+        val text = runCatching { file.readText() }.getOrNull()
+        file.delete()
+        return text
+    }
+
     companion object {
+        private const val CRASH_FILE = "last_crash.txt"
+
         lateinit var instance: DelamainApp
             private set
     }

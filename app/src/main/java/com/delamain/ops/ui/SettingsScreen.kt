@@ -180,7 +180,7 @@ fun SettingsScreen(
                 Text("Del's voice", color = DelamainTextPrimary, fontWeight = FontWeight.SemiBold)
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    listOf("chibi" to "Chibi robot", "natural" to "Natural").forEach { (id, label) ->
+                    listOf("boy" to "Robot boy", "chibi" to "Chibi", "natural" to "Natural").forEach { (id, label) ->
                         FilterChip(
                             selected = voiceStyle == id,
                             onClick = {
@@ -195,10 +195,14 @@ fun SettingsScreen(
                             )
                         )
                     }
-                    Spacer(modifier = Modifier.weight(1f))
-                    OutlinedButton(onClick = onTestVoice, border = BorderStroke(1.dp, DelamainCyan)) {
-                        Text("▶ Test", color = DelamainCyan)
-                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onTestVoice,
+                    border = BorderStroke(1.dp, DelamainCyan),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("▶ Test Del's voice", color = DelamainCyan)
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(
@@ -301,6 +305,28 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("4. App info: Battery → Unrestricted, ⋮ → Allow restricted settings", color = DelamainAmber)
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                val powerManager = remember { context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager }
+                val batteryTick by produceState(0) { while (true) { kotlinx.coroutines.delay(1500); value++ } }
+                val unrestricted = key(batteryTick) { powerManager.isIgnoringBatteryOptimizations(context.packageName) }
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                                    .setData(Uri.parse("package:${context.packageName}"))
+                            )
+                        }
+                    },
+                    enabled = !unrestricted,
+                    border = BorderStroke(1.dp, if (unrestricted) DelamainEmerald else DelamainAmber),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        if (unrestricted) "Battery: unrestricted ✓" else "Let Del run in the background (one tap → Allow)",
+                        color = if (unrestricted) DelamainEmerald else DelamainAmber
+                    )
                 }
                 Spacer(modifier = Modifier.height(6.dp))
 

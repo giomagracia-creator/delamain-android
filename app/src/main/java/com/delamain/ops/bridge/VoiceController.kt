@@ -15,8 +15,8 @@ import java.util.UUID
 
 class VoiceController(
     private val context: Context,
-    /** "chibi" (cute robot, default) or "natural". Read each time Del speaks. */
-    private val voiceStyle: () -> String = { "chibi" },
+    /** "boy" (cute robot boy, default), "chibi" or "natural". Read each time Del speaks. */
+    private val voiceStyle: () -> String = { "boy" },
     private val onRmsChanged: (Float) -> Unit,
     private val onListeningStateChanged: (Boolean) -> Unit,
     private val onSpeakingStateChanged: (Boolean) -> Unit,
@@ -162,16 +162,27 @@ class VoiceController(
             .replace(Regex("[\\p{So}\\p{Cn}]"), "") // drop emoji so they aren't read aloud
             .take(1200)
 
-        if (voiceStyle() == "natural") {
+        val style = voiceStyle()
+        currentStyle = style
+        if (style == "natural") {
+            useDefaultVoice()
             tts?.setPitch(1.0f)
             tts?.setSpeechRate(1.04f)
             tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString())
             return
         }
 
-        // Chibi robot: a high, quick voice rendered to a file, then robot-filtered and played.
-        tts?.setPitch(1.75f)
-        tts?.setSpeechRate(1.12f)
+        if (style == "boy") {
+            // Robot boy: a male voice lifted into a young, bright register, a little quick and bouncy.
+            useBoyVoice()
+            tts?.setPitch(1.55f)
+            tts?.setSpeechRate(1.1f)
+        } else {
+            // Chibi: very high and quick.
+            useDefaultVoice()
+            tts?.setPitch(1.75f)
+            tts?.setSpeechRate(1.12f)
+        }
         val id = SYNTH_PREFIX + UUID.randomUUID()
         pendingSynthId = id
         mainHandler.post { onSpeakingStateChanged(true) }
@@ -182,9 +193,35 @@ class VoiceController(
         }
     }
 
+    @Volatile private var currentStyle = "boy"
+    private var defaultVoice: android.speech.tts.Voice? = null
+
+    private fun useDefaultVoice() {
+        defaultVoice?.let { v -> runCatching { tts?.voice = v } }
+    }
+
+    /**
+     * Picks a male English voice if the phone has one (Google and Samsung engines name theirs
+     * predictably); otherwise keeps the default voice and relies on pitch.
+     */
+    private fun useBoyVoice() {
+        val engine = tts ?: return
+        if (defaultVoice == null) defaultVoice = runCatching { engine.voice }.getOrNull()
+        val voices = runCatching { engine.voices?.toList() }.getOrNull().orEmpty()
+            .filter { it.locale.language == "en" && !it.isNetworkConnectionRequired }
+        val preferred = listOf(
+            "en-us-x-iom", "en-us-x-iol", "en-us-x-tpd", "en-gb-x-rjs", "en-gb-x-gbd", "en-au-x-aud"
+        )
+        val pick = preferred.firstNotNullOfOrNull { name -> voices.firstOrNull { it.name.startsWith(name) } }
+            ?: voices.firstOrNull { Regex("SMTm\\d", RegexOption.IGNORE_CASE).containsMatchIn(it.name) }
+            ?: voices.firstOrNull { it.name.contains("male", ignoreCase = true) && !it.name.contains("female", ignoreCase = true) }
+        pick?.let { v -> runCatching { engine.voice = v } }
+    }
+
     private fun playRobotFile() {
         pendingSynthId = null
         val player = RobotVoicePlayer(
+            style = if (currentStyle == "chibi") RobotVoicePlayer.Style.CHIBI else RobotVoicePlayer.Style.BOY,
             onLevel = { level -> mainHandler.post { onRmsChanged(level) } },
             onFinished = {
                 mainHandler.post {
