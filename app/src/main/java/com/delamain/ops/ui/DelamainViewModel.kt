@@ -171,16 +171,26 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             val replyMsg = ChatMessage(role = "delamain", content = reply)
             db.saveChatMessage(replyMsg)
             refreshLocalStores()
+            val failed = reply.startsWith("⚠️") || reply == "Stopped."
             _uiState.update {
                 it.copy(
                     messages = it.messages + replyMsg,
                     isBusy = false,
                     liveStep = null,
                     pendingApproval = null,
-                    avatarState = DelamainAvatarState.IDLE
+                    avatarState = if (failed) DelamainAvatarState.CONFUSED else DelamainAvatarState.HAPPY
                 )
             }
             if (vault.voiceAutoSpeak && reply != "Stopped.") voiceController.speak(reply)
+            // Celebrate (or look puzzled) for a moment, then relax.
+            viewModelScope.launch {
+                kotlinx.coroutines.delay(2600L)
+                _uiState.update {
+                    if (it.avatarState == DelamainAvatarState.HAPPY || it.avatarState == DelamainAvatarState.CONFUSED) {
+                        it.copy(avatarState = DelamainAvatarState.IDLE)
+                    } else it
+                }
+            }
         }
     }
 
@@ -248,7 +258,10 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     fun denyPendingAction() { approvalGate?.complete(ApprovalChoice.DENY) }
 
     private suspend fun runAndAudit(evaluated: EvaluatedAction): ToolOutcome {
+        val acting = evaluated.tier != ActionTier.TIER_1_AUTO || evaluated.action.type == ActionType.LOOK_AT_SCREEN
+        if (acting) _uiState.update { it.copy(avatarState = DelamainAvatarState.WORKING) }
         val outcome = execute(evaluated.action)
+        if (acting) _uiState.update { it.copy(avatarState = if (it.isBusy) DelamainAvatarState.THINKING else it.avatarState) }
         val detail = outcome.getOrElse { it.message ?: "Failed" }
         audit(evaluated, if (outcome.isSuccess) "EXECUTED" else "FAILED", detail)
         refreshLocalStores()

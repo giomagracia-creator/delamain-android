@@ -7,7 +7,13 @@ enum class DelamainAvatarState {
     LISTENING,
     THINKING,
     SPEAKING,
-    APPROVAL_REQUIRED
+    APPROVAL_REQUIRED,
+    /** Acting on the phone (tapping, typing, scrolling). */
+    WORKING,
+    /** Just finished a task. */
+    HAPPY,
+    /** Something failed or was blocked. */
+    CONFUSED
 }
 
 enum class ActionTier(val label: String) {

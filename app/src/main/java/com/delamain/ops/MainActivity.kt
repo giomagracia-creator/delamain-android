@@ -1,11 +1,35 @@
 package com.delamain.ops
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import android.Manifest
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.padding
@@ -37,6 +61,7 @@ import com.delamain.ops.ui.theme.DelamainTheme
 import com.delamain.ops.ui.theme.ObsidianBg
 import com.delamain.ops.ui.theme.ObsidianSurface
 
+@OptIn(ExperimentalLayoutApi::class)
 class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -44,6 +69,7 @@ class MainActivity : ComponentActivity() {
 
         runCatching { DelamainForegroundService.start(this) }
 
+        enableEdgeToEdge()
         setContent {
             DelamainTheme {
                 val vm: DelamainViewModel = viewModel()
@@ -79,51 +105,18 @@ class MainActivity : ComponentActivity() {
                     permissionLauncher.launch(perms.toTypedArray())
                 }
 
+                val keyboardOpen = WindowInsets.isImeVisible
                 Scaffold(
                     containerColor = ObsidianBg,
                     bottomBar = {
-                        NavigationBar(containerColor = ObsidianSurface) {
-                            NavigationBarItem(
-                                selected = selectedTab == 0,
-                                onClick = { selectedTab = 0 },
-                                icon = { Icon(Icons.Default.Hub, contentDescription = "Ops") },
-                                label = { Text("Delamain") },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = DelamainCyan,
-                                    selectedTextColor = DelamainCyan,
-                                    unselectedIconColor = DelamainTextMuted,
-                                    unselectedTextColor = DelamainTextMuted,
-                                    indicatorColor = DelamainCyan.copy(alpha = 0.16f)
-                                )
-                            )
-                            NavigationBarItem(
-                                selected = selectedTab == 1,
-                                onClick = {
-                                    vm.refreshLocalStores()
-                                    selectedTab = 1
-                                },
-                                icon = { Icon(Icons.Default.Memory, contentDescription = "Memory") },
-                                label = { Text("Activity") },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = DelamainCyan,
-                                    selectedTextColor = DelamainCyan,
-                                    unselectedIconColor = DelamainTextMuted,
-                                    unselectedTextColor = DelamainTextMuted,
-                                    indicatorColor = DelamainCyan.copy(alpha = 0.16f)
-                                )
-                            )
-                            NavigationBarItem(
-                                selected = selectedTab == 2,
-                                onClick = { selectedTab = 2 },
-                                icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
-                                label = { Text("Brain") },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = DelamainCyan,
-                                    selectedTextColor = DelamainCyan,
-                                    unselectedIconColor = DelamainTextMuted,
-                                    unselectedTextColor = DelamainTextMuted,
-                                    indicatorColor = DelamainCyan.copy(alpha = 0.16f)
-                                )
+                        // Floating glass tab pill; hidden while typing so the input sits right on the keyboard.
+                        if (!keyboardOpen) {
+                            GlassTabBar(
+                                selected = selectedTab,
+                                onSelect = { tab ->
+                                    if (tab == 1) vm.refreshLocalStores()
+                                    selectedTab = tab
+                                }
                             )
                         }
                     }
@@ -141,19 +134,62 @@ class MainActivity : ComponentActivity() {
                             onApproveTask = vm::approveWholeTask,
                             onDenyAction = vm::denyPendingAction,
                             onDismissBanner = vm::dismissBanner,
-                            modifier = Modifier.padding(innerPadding)
+                            modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding).imePadding()
                         )
                         1 -> MemoryAndLogsScreen(
                             state = state,
                             onAddMemory = vm::addManualMemory,
                             onDeleteMemory = vm::deleteMemory,
-                            modifier = Modifier.padding(innerPadding)
+                            modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding).imePadding()
                         )
                         2 -> SettingsScreen(
                             onRequestCorePermissions = requestPermissions,
                             onClearChat = vm::clearChat,
-                            modifier = Modifier.padding(innerPadding)
+                            modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding).imePadding()
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlassTabBar(selected: Int, onSelect: (Int) -> Unit) {
+    val tabs = listOf(
+        Triple("Del", Icons.Default.Hub, 0),
+        Triple("Activity", Icons.Default.Memory, 1),
+        Triple("Brain", Icons.Default.Settings, 2)
+    )
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(bottom = 8.dp, top = 2.dp)
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(Color(0xE6111726))
+                .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(50))
+                .padding(5.dp)
+        ) {
+            tabs.forEach { (label, icon, index) ->
+                val active = selected == index
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (active) DelamainCyan.copy(alpha = 0.16f) else Color.Transparent)
+                        .clickable { onSelect(index) }
+                        .padding(horizontal = 16.dp, vertical = 9.dp)
+                ) {
+                    Icon(icon, contentDescription = label, tint = if (active) DelamainCyan else DelamainTextMuted, modifier = Modifier.size(20.dp))
+                    if (active) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(label, color = DelamainCyan, fontSize = 13.sp)
                     }
                 }
             }

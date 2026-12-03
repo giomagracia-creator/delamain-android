@@ -1,28 +1,43 @@
 package com.delamain.ops.ui
 
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddPhotoAlternate
@@ -30,20 +45,13 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,25 +60,32 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.net.Uri
 import com.delamain.ops.data.ActionType
 import com.delamain.ops.data.ChatMessage
 import com.delamain.ops.data.DelamainAvatarState
 import com.delamain.ops.data.EvaluatedAction
 import com.delamain.ops.ui.theme.DelamainAmber
 import com.delamain.ops.ui.theme.DelamainCyan
-import com.delamain.ops.ui.theme.DelamainEmerald
 import com.delamain.ops.ui.theme.DelamainTextMuted
 import com.delamain.ops.ui.theme.DelamainTextPrimary
-import com.delamain.ops.ui.theme.ObsidianBg
-import com.delamain.ops.ui.theme.ObsidianCard
-import com.delamain.ops.ui.theme.ObsidianSurface
 
+// Glass palette for the home screen.
+private val Void = Color(0xFF05070D)
+private val VoidLift = Color(0xFF0B1020)
+private val Glass = Color(0x14FFFFFF)
+private val GlassStrong = Color(0x1FFFFFFF)
+private val GlassEdge = Color(0x26FFFFFF)
+private val Ice = Color(0xFFEAF6FF)
+private val Violet = Color(0xFF8B7BFF)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DelamainOpsScreen(
     state: DelamainUiState,
@@ -89,230 +104,293 @@ fun DelamainOpsScreen(
     var draft by remember { mutableStateOf("") }
     val canSend = (draft.isNotBlank() || state.attachments.isNotEmpty()) && !state.isBusy
     val listState = rememberLazyListState()
+    val keyboardOpen = WindowInsets.isImeVisible
+    val mood = state.avatarState
+    val moodTint by animateColorAsState(moodColor(mood), tween(500), label = "moodTint")
 
-    LaunchedEffect(state.messages.size) {
-        if (state.messages.isNotEmpty()) {
-            listState.animateScrollToItem(state.messages.lastIndex)
-        }
+    // Del is big when you're just chatting, and shrinks out of the way while you type.
+    val mascotSize by animateDpAsState(
+        targetValue = when {
+            keyboardOpen -> 96.dp
+            state.messages.size > 3 -> 150.dp
+            else -> 210.dp
+        },
+        animationSpec = spring(dampingRatio = 0.8f),
+        label = "mascotSize"
+    )
+
+    LaunchedEffect(state.messages.size, keyboardOpen) {
+        if (state.messages.isNotEmpty()) listState.animateScrollToItem(state.messages.lastIndex)
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .background(ObsidianBg)
+            .background(Brush.verticalGradient(listOf(Void, VoidLift, Void)))
     ) {
-        // Holographic Delamain Core Header
-        HologramAvatar(
-            avatarState = state.avatarState,
-            audioAmplitude = state.audioAmplitude,
+        // Mood-coloured aura at the top of the screen.
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 8.dp, bottom = 6.dp)
+                .height(320.dp)
+                .background(Brush.radialGradient(listOf(moodTint.copy(alpha = 0.16f), Color.Transparent)))
         )
 
-        // Live narration while Delamain works
-        AnimatedVisibility(visible = state.isBusy) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top bar: wordmark + mood pill.
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 2.dp)
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
             ) {
                 Text(
-                    text = state.liveStep ?: "Working…",
-                    color = DelamainCyan,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 2,
+                    text = "DELAMAIN",
+                    color = Ice,
+                    fontWeight = FontWeight.Light,
+                    letterSpacing = 6.sp,
+                    fontSize = 15.sp,
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedButton(
-                    onClick = onStopTask,
-                    border = BorderStroke(1.dp, DelamainAmber),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Glass)
+                        .border(1.dp, moodTint.copy(alpha = 0.5f), RoundedCornerShape(50))
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
                 ) {
-                    Icon(Icons.Default.Stop, contentDescription = null, tint = DelamainAmber, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Stop", color = DelamainAmber, fontSize = 12.sp)
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(moodTint)
+                    )
+                    Spacer(modifier = Modifier.width(7.dp))
+                    Text(moodLabel(mood), color = Ice, fontSize = 12.sp, letterSpacing = 1.sp)
                 }
             }
-        }
 
-        // Status / Voice Banner
-        AnimatedVisibility(visible = !state.statusBanner.isNullOrBlank()) {
-            Surface(
-                color = ObsidianCard,
-                border = BorderStroke(1.dp, DelamainCyan.copy(alpha = 0.4f)),
-                shape = RoundedCornerShape(10.dp),
+            // The mascot.
+            DelMascot(
+                state = mood,
+                audioAmplitude = state.audioAmplitude,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                    .clickable { onDismissBanner() }
+                    .align(Alignment.CenterHorizontally)
+                    .size(mascotSize)
+            )
+
+            // What Del is doing right now, with a Stop button.
+            AnimatedVisibility(
+                visible = state.isBusy || state.partialTranscript.isNotBlank(),
+                enter = fadeIn() + slideInVertically { -it / 2 },
+                exit = fadeOut() + slideOutVertically { -it / 2 },
+                modifier = Modifier.align(Alignment.CenterHorizontally)
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .padding(horizontal = 20.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(GlassStrong)
+                        .border(1.dp, moodTint.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                        .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+                ) {
+                    Text(
+                        text = if (state.partialTranscript.isNotBlank()) "“${state.partialTranscript}”" else state.liveStep ?: "Thinking…",
+                        color = Ice,
+                        fontSize = 13.sp,
+                        maxLines = 2,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (state.isBusy) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(DelamainAmber.copy(alpha = 0.18f))
+                                .clickable { onStopTask() }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Icon(Icons.Default.Stop, contentDescription = null, tint = DelamainAmber, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text("Stop", color = DelamainAmber, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            // Status banner (voice errors etc.).
+            AnimatedVisibility(visible = !state.statusBanner.isNullOrBlank()) {
                 Text(
                     text = state.statusBanner.orEmpty(),
-                    color = DelamainTextPrimary,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(10.dp)
+                    color = Ice,
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Glass)
+                        .clickable { onDismissBanner() }
+                        .padding(10.dp)
                 )
             }
-        }
 
-        // Tier-2 Action Approval Gate
-        state.pendingApproval?.let { pending ->
-            ApprovalCard(
-                evaluated = pending,
-                alwaysAsk = state.pendingAlwaysAsk,
-                onApprove = onApproveAction,
-                onApproveTask = onApproveTask,
-                onDeny = onDenyAction,
+            // Approval request.
+            state.pendingApproval?.let { pending ->
+                ApprovalCard(
+                    evaluated = pending,
+                    alwaysAsk = state.pendingAlwaysAsk,
+                    onApprove = onApproveAction,
+                    onApproveTask = onApproveTask,
+                    onDeny = onDenyAction,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                )
+            }
+
+            // Conversation.
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
+                    .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                items(state.messages) { msg ->
+                    ChatBubble(message = msg)
+                }
+            }
+
+            // Photos waiting to be sent.
+            if (state.attachments.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                ) {
+                    state.attachments.forEachIndexed { index, uri ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(GlassStrong)
+                                .clickable { onRemoveAttachment(uri) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text("📷 Photo ${index + 1}", color = Ice, fontSize = 12.sp)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(Icons.Default.Close, contentDescription = "Remove", tint = DelamainTextMuted, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                }
+            }
+
+            // Floating input pill.
+            InputPill(
+                draft = draft,
+                onDraftChange = { draft = it },
+                canSend = canSend,
+                mood = mood,
+                moodTint = moodTint,
+                onPickPhotos = onPickPhotos,
+                onMic = { if (mood == DelamainAvatarState.SPEAKING) onStopSpeaking() else onToggleMic() },
+                onSend = {
+                    onSendPrompt(draft)
+                    draft = ""
+                }
             )
         }
+    }
+}
 
-        // Conversation Feed
-        LazyColumn(
-            state = listState,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+@Composable
+private fun InputPill(
+    draft: String,
+    onDraftChange: (String) -> Unit,
+    canSend: Boolean,
+    mood: DelamainAvatarState,
+    moodTint: Color,
+    onPickPhotos: () -> Unit,
+    onMic: () -> Unit,
+    onSend: () -> Unit
+) {
+    val listening = mood == DelamainAvatarState.LISTENING
+    val speaking = mood == DelamainAvatarState.SPEAKING
+
+    Row(
+        verticalAlignment = Alignment.Bottom,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp)
+            .clip(RoundedCornerShape(28.dp))
+            .background(Color(0xE6111726))
+            .border(1.dp, if (listening) moodTint else GlassEdge, RoundedCornerShape(28.dp))
+            .padding(4.dp)
+    ) {
+        IconButton(onClick = onPickPhotos, modifier = Modifier.size(46.dp)) {
+            Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Attach photo", tint = DelamainTextMuted)
+        }
+
+        TextField(
+            value = draft,
+            onValueChange = onDraftChange,
+            placeholder = { Text("Ask Del anything…", color = DelamainTextMuted, fontSize = 15.sp) },
+            minLines = 1,
+            maxLines = 6,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = Color.Transparent,
+                unfocusedContainerColor = Color.Transparent,
+                disabledContainerColor = Color.Transparent,
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+                focusedTextColor = Ice,
+                unfocusedTextColor = Ice,
+                cursorColor = DelamainCyan
+            ),
+            textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+            modifier = Modifier.weight(1f)
+        )
+
+        IconButton(
+            onClick = onMic,
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
+                .size(46.dp)
+                .clip(CircleShape)
+                .background(if (listening || speaking) moodTint.copy(alpha = 0.25f) else Color.Transparent)
         ) {
-            items(state.messages) { msg ->
-                ChatBubble(message = msg)
-            }
-        }
-
-        // Live Partial Speech Transcript Indicator
-        if (state.partialTranscript.isNotBlank()) {
-            Text(
-                text = "Hearing: \"${state.partialTranscript}\"",
-                color = DelamainEmerald,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+            Icon(
+                imageVector = if (listening || speaking) Icons.Default.Stop else Icons.Default.Mic,
+                contentDescription = if (listening || speaking) "Stop" else "Talk to Del",
+                tint = if (listening || speaking) moodTint else DelamainTextMuted
             )
         }
 
-        // Attached photos waiting to be sent
-        if (state.attachments.isNotEmpty()) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-            ) {
-                state.attachments.forEachIndexed { index, uri ->
-                    InputChip(
-                        selected = false,
-                        onClick = { onRemoveAttachment(uri) },
-                        label = { Text("Photo ${index + 1}", fontSize = 12.sp) },
-                        trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(14.dp)) }
-                    )
-                }
-            }
-        }
+        Spacer(modifier = Modifier.width(4.dp))
 
-        // Bottom Command Bar
-        Surface(
-            color = ObsidianSurface,
-            tonalElevation = 4.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
-            ) {
-                IconButton(
-                    onClick = {
-                        if (state.avatarState == DelamainAvatarState.SPEAKING) {
-                            onStopSpeaking()
-                        } else {
-                            onToggleMic()
-                        }
-                    },
-                    modifier = Modifier
-                        .size(46.dp)
-                        .background(
-                            color = when (state.avatarState) {
-                                DelamainAvatarState.LISTENING -> DelamainEmerald
-                                DelamainAvatarState.SPEAKING -> DelamainAmber
-                                else -> DelamainCyan.copy(alpha = 0.18f)
-                            },
-                            shape = CircleShape
-                        )
-                ) {
-                    Icon(
-                        imageVector = if (state.avatarState == DelamainAvatarState.LISTENING ||
-                            state.avatarState == DelamainAvatarState.SPEAKING
-                        ) Icons.Default.Stop else Icons.Default.Mic,
-                        contentDescription = "Voice Command",
-                        tint = if (state.avatarState == DelamainAvatarState.LISTENING ||
-                            state.avatarState == DelamainAvatarState.SPEAKING
-                        ) ObsidianBg else DelamainCyan
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(4.dp))
-
-                IconButton(onClick = onPickPhotos, modifier = Modifier.size(42.dp)) {
-                    Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Attach photo", tint = DelamainCyan)
-                }
-
-                Spacer(modifier = Modifier.width(4.dp))
-
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    placeholder = {
-                        Text(
-                            text = "Ask Delamain anything…",
-                            color = DelamainTextMuted,
-                            fontSize = 13.sp
-                        )
-                    },
-                    minLines = 1,
-                    maxLines = 6,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = DelamainCyan,
-                        unfocusedBorderColor = DelamainTextMuted.copy(alpha = 0.3f),
-                        focusedTextColor = DelamainTextPrimary,
-                        unfocusedTextColor = DelamainTextPrimary,
-                        cursorColor = DelamainCyan
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f)
+        IconButton(
+            onClick = onSend,
+            enabled = canSend,
+            modifier = Modifier
+                .size(46.dp)
+                .clip(CircleShape)
+                .background(
+                    if (canSend) Brush.linearGradient(listOf(DelamainCyan, Violet))
+                    else Brush.linearGradient(listOf(Glass, Glass))
                 )
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                IconButton(
-                    onClick = {
-                        if (draft.isNotBlank() || state.attachments.isNotEmpty()) {
-                            onSendPrompt(draft)
-                            draft = ""
-                        }
-                    },
-                    enabled = canSend,
-                    modifier = Modifier
-                        .size(46.dp)
-                        .background(
-                            color = if (canSend) DelamainCyan else ObsidianCard,
-                            shape = CircleShape
-                        )
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Send,
-                        contentDescription = "Send",
-                        tint = if (canSend) ObsidianBg else DelamainTextMuted
-                    )
-                }
-            }
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.Send,
+                contentDescription = "Send",
+                tint = if (canSend) Void else DelamainTextMuted,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }
@@ -321,47 +399,43 @@ fun DelamainOpsScreen(
 private fun ChatBubble(message: ChatMessage) {
     val isUser = message.role == "user"
     val isSystem = message.role == "system"
+    val shape = if (isUser) {
+        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
+    } else {
+        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 20.dp)
+    }
 
-    Column(
-        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
+    Box(
+        contentAlignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Card(
-            colors = CardDefaults.cardColors(
-                containerColor = when {
-                    isUser -> DelamainCyan.copy(alpha = 0.16f)
-                    isSystem -> DelamainAmber.copy(alpha = 0.14f)
-                    else -> ObsidianCard
-                }
-            ),
-            border = BorderStroke(
-                1.dp,
-                when {
-                    isUser -> DelamainCyan.copy(alpha = 0.5f)
-                    isSystem -> DelamainAmber.copy(alpha = 0.5f)
-                    else -> DelamainTextMuted.copy(alpha = 0.2f)
-                }
-            ),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth(if (isUser) 0.86f else 0.96f)
-        ) {
-            Column(modifier = Modifier.padding(12.dp)) {
-                if (message.attachmentCount > 0) {
-                    Text(
-                        text = "📎 ${message.attachmentCount} photo" + if (message.attachmentCount > 1) "s" else "",
-                        color = DelamainCyan,
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                }
-
-                Text(
-                    text = message.content,
-                    color = DelamainTextPrimary,
-                    style = MaterialTheme.typography.bodyMedium
+        Column(
+            modifier = Modifier
+                .widthIn(max = 320.dp)
+                .clip(shape)
+                .background(
+                    when {
+                        isUser -> Brush.linearGradient(listOf(DelamainCyan.copy(alpha = 0.22f), Violet.copy(alpha = 0.22f)))
+                        isSystem -> Brush.linearGradient(listOf(DelamainAmber.copy(alpha = 0.14f), DelamainAmber.copy(alpha = 0.08f)))
+                        else -> Brush.linearGradient(listOf(Glass, Glass))
+                    }
                 )
-
+                .border(1.dp, if (isUser) DelamainCyan.copy(alpha = 0.3f) else GlassEdge, shape)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            if (message.attachmentCount > 0) {
+                Text(
+                    text = "📷 ${message.attachmentCount} photo" + if (message.attachmentCount > 1) "s" else "",
+                    color = DelamainCyan,
+                    fontSize = 11.sp
+                )
+                Spacer(modifier = Modifier.height(3.dp))
             }
+            Text(
+                text = message.content,
+                color = Ice,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 21.sp)
+            )
         }
     }
 }
@@ -375,77 +449,93 @@ private fun ApprovalCard(
     onDeny: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = ObsidianCard),
-        border = BorderStroke(1.5.dp, DelamainAmber),
-        shape = RoundedCornerShape(14.dp),
+    Surface(
+        color = Color(0xF0141A2A),
+        border = BorderStroke(1.dp, DelamainAmber.copy(alpha = 0.7f)),
+        shape = RoundedCornerShape(22.dp),
         modifier = modifier
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Warning, contentDescription = null, tint = DelamainAmber, modifier = Modifier.size(20.dp))
-                Spacer(modifier = Modifier.width(8.dp))
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = "OK to ${describeAction(evaluated)}?",
+                color = Ice,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (evaluated.action.payload.isNotBlank() && evaluated.action.payload != "long") {
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "OK to ${describeAction(evaluated)}?",
-                    color = DelamainAmber,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
+                    text = evaluated.action.payload,
+                    color = DelamainTextPrimary,
+                    fontSize = 14.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Glass)
+                        .padding(10.dp)
                 )
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = if (alwaysAsk) "Sends, calls and installs always ask." else "\"Whole task\" lets me tap and type freely until this request is done.",
+                text = if (alwaysAsk) "Messages, calls and installs always ask first."
+                else "“Whole task” lets Del tap and type freely until this request is done.",
                 color = DelamainTextMuted,
-                style = MaterialTheme.typography.labelSmall
+                fontSize = 12.sp
             )
-            Text(
-                text = "Target: ${evaluated.action.target}",
-                color = DelamainTextPrimary,
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.SemiBold
-            )
-            if (evaluated.action.payload.isNotBlank()) {
-                Text(
-                    text = "Payload: ${evaluated.action.payload}",
-                    color = DelamainTextPrimary,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(top = 4.dp)
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                PillButton(
+                    text = if (alwaysAsk) "Approve" else "Just this",
+                    fill = Brush.linearGradient(listOf(Color(0xFF4DF2C4), Color(0xFF2BD49A))),
+                    textColor = Void,
+                    icon = true,
+                    onClick = onApprove,
+                    modifier = Modifier.weight(1f)
+                )
+                if (!alwaysAsk) {
+                    PillButton(
+                        text = "Whole task",
+                        fill = Brush.linearGradient(listOf(DelamainCyan, Violet)),
+                        textColor = Void,
+                        onClick = onApproveTask,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                PillButton(
+                    text = "No",
+                    fill = Brush.linearGradient(listOf(Glass, Glass)),
+                    textColor = DelamainAmber,
+                    onClick = onDeny,
+                    modifier = Modifier.weight(0.7f)
                 )
             }
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Button(
-                    onClick = onApprove,
-                    colors = ButtonDefaults.buttonColors(containerColor = DelamainEmerald, contentColor = ObsidianBg),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (alwaysAsk) "Approve" else "Just this", fontWeight = FontWeight.Bold)
-                }
-                if (!alwaysAsk) {
-                    Button(
-                        onClick = onApproveTask,
-                        colors = ButtonDefaults.buttonColors(containerColor = DelamainCyan, contentColor = ObsidianBg),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Whole task", fontWeight = FontWeight.Bold)
-                    }
-                }
-                OutlinedButton(
-                    onClick = onDeny,
-                    border = BorderStroke(1.dp, DelamainAmber),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.Close, contentDescription = null, tint = DelamainAmber, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Deny", color = DelamainAmber)
-                }
-            }
         }
+    }
+}
+
+@Composable
+private fun PillButton(
+    text: String,
+    fill: Brush,
+    textColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: Boolean = false
+) {
+    Row(
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(fill)
+            .clickable { onClick() }
+            .padding(vertical = 11.dp)
+    ) {
+        if (icon) {
+            Icon(Icons.Default.Check, contentDescription = null, tint = textColor, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+        }
+        Text(text, color = textColor, fontWeight = FontWeight.Bold, fontSize = 14.sp)
     }
 }
 
@@ -457,7 +547,7 @@ private fun describeAction(evaluated: EvaluatedAction): String {
         ActionType.PLACE_CALL -> "call ${a.target}"
         ActionType.OPEN_APP -> "open ${a.target}"
         ActionType.UI_TAP_TEXT -> "tap \"${a.target}\""
-        ActionType.UI_TYPE_TEXT -> "type \"${a.payload.take(40)}\""
+        ActionType.UI_TYPE_TEXT -> "type on screen"
         ActionType.UI_TAP_ELEMENT, ActionType.UI_TAP_POINT -> "tap on screen"
         ActionType.UI_SWIPE -> "swipe on screen"
         ActionType.UI_SCROLL -> "scroll ${a.target}"
