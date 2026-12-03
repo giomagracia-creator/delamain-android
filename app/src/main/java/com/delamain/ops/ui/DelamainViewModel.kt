@@ -85,7 +85,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         onSpeakingStateChanged = { speaking ->
             _uiState.update { it.copy(avatarState = if (speaking) DelamainAvatarState.SPEAKING else restingAvatar(it)) }
         },
-        onPartialTranscript = { partial -> _uiState.update { it.copy(partialTranscript = partial) } },
+        onPartialTranscript = { partial -> _uiState.update { it.copy(partialTranscript = partial.take(200)) } },
         onFinalTranscript = { finalText ->
             _uiState.update { it.copy(partialTranscript = "") }
             sendUserPrompt(finalText)

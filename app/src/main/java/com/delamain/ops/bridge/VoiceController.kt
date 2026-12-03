@@ -69,10 +69,30 @@ class VoiceController(
 
     fun startListening() {
         mainHandler.post {
+            try {
+                startListeningOnMain()
+            } catch (e: Exception) {
+                runCatching { speechRecognizer?.destroy() }
+                speechRecognizer = null
+                onListeningStateChanged(false)
+                onRmsChanged(0f)
+                onVoiceError("Couldn't start the mic: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun startListeningOnMain() {
+        run {
             stopSpeaking()
+            if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                onVoiceError("Del needs microphone access. Open Brain → step 1 and allow the microphone.")
+                return
+            }
             if (!SpeechRecognizer.isRecognitionAvailable(context)) {
                 onVoiceError("Speech recognition service is unavailable on this device.")
-                return@post
+                return
             }
             speechRecognizer?.destroy()
             speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
@@ -98,11 +118,15 @@ class VoiceController(
                     override fun onError(error: Int) {
                         onListeningStateChanged(false)
                         onRmsChanged(0f)
-                        if (error != SpeechRecognizer.ERROR_NO_MATCH &&
-                            error != SpeechRecognizer.ERROR_CLIENT
-                        ) {
-                            onVoiceError("Voice input error code $error")
+                        val message = when (error) {
+                            SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_CLIENT,
+                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> null
+                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Del needs microphone access. Open Brain → step 1."
+                            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Voice input needs an internet connection."
+                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "The mic is busy. Try again in a second."
+                            else -> "Voice input hiccup (code $error). Try again."
                         }
+                        message?.let { onVoiceError(it) }
                     }
 
                     override fun onResults(results: Bundle?) {
@@ -142,7 +166,7 @@ class VoiceController(
 
     fun stopListening() {
         mainHandler.post {
-            speechRecognizer?.stopListening()
+            runCatching { speechRecognizer?.stopListening() }
             onListeningStateChanged(false)
             onRmsChanged(0f)
         }

@@ -107,7 +107,12 @@ fun DelMascot(
     )
 
     val glow by animateColorAsState(moodGlow(state), tween(450), label = "glow")
-    val amp by animateFloatAsState(audioAmplitude.coerceIn(0f, 1f), spring(), label = "amp")
+    val ampRaw by animateFloatAsState(
+        if (audioAmplitude.isNaN()) 0f else audioAmplitude.coerceIn(0f, 1f),
+        spring(),
+        label = "amp"
+    )
+    val amp = ampRaw.coerceIn(0f, 1f)
     val tilt by animateFloatAsState(
         when (state) {
             DelamainAvatarState.CONFUSED -> -9f
@@ -147,7 +152,7 @@ fun DelMascot(
             for (i in 0..2) {
                 val phase = ((t / (2 * PI).toFloat()) * 3f + i / 3f) % 1f
                 drawCircle(
-                    color = glow.copy(alpha = (1f - phase) * (0.35f + amp * 0.5f)),
+                    color = glow.copy(alpha = ((1f - phase) * (0.35f + amp * 0.5f)).coerceIn(0f, 1f)),
                     radius = s * (0.36f + phase * 0.22f + amp * 0.05f),
                     center = Offset(cx, cy),
                     style = Stroke(width = s * 0.008f)
