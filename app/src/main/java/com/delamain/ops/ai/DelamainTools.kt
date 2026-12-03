@@ -115,8 +115,23 @@ object DelamainTools {
         ) { ProposedAction(type = ActionType.READ_CALL_LOG, target = "calls") },
 
         ToolSpec(
+            "draft_message", ActionType.DRAFT_MESSAGE,
+            "Show the user a draft of a text, reply or email before anything is sent to a real person. Always do this first; only send after the user says send in a later message.",
+            listOf(
+                Param("channel", "text, reply, email or chat"),
+                Param("to", "Recipient name or number"),
+                Param("text", "The exact message")
+            )
+        ) {
+            ProposedAction(
+                type = ActionType.DRAFT_MESSAGE, target = it.str("to"),
+                payload = it.str("text"), accountLabel = it.str("channel")
+            )
+        },
+
+        ToolSpec(
             "send_sms", ActionType.SEND_SMS,
-            "Send an SMS. The user always confirms before it is sent.",
+            "Send an SMS that the user already reviewed as a draft and told you to send.",
             listOf(
                 Param("to", "Phone number or exact contact name. Never invent a number."),
                 Param("message", "Exact text to send")
@@ -125,7 +140,7 @@ object DelamainTools {
 
         ToolSpec(
             "reply_to_notification", ActionType.REPLY_NOTIFICATION,
-            "Reply to an incoming message (SMS/RCS/chat app) using its directReplyKey from the context. The user always confirms first.",
+            "Send a reply to an incoming message using its directReplyKey, only after the user reviewed the draft and said send.",
             listOf(
                 Param("sender", "Who you are replying to"),
                 Param("notification_key", "The exact directReplyKey shown in context"),
@@ -140,7 +155,7 @@ object DelamainTools {
 
         ToolSpec(
             "place_call", ActionType.PLACE_CALL,
-            "Start a phone call. The user always confirms first.",
+            "Start a phone call the user asked for.",
             listOf(Param("to", "Phone number or exact contact name. Never invent a number."))
         ) { ProposedAction(type = ActionType.PLACE_CALL, target = it.str("to")) },
 
@@ -200,13 +215,13 @@ object DelamainTools {
 
         ToolSpec(
             "install_app", ActionType.INSTALL_PLAY_APP,
-            "Open Google Play for an app and tap Install. The user always confirms first.",
+            "Open Google Play for an app and tap Install, when the user asked for it.",
             listOf(Param("app", "App name or Play package id"))
         ) { ProposedAction(type = ActionType.INSTALL_PLAY_APP, target = it.str("app")) },
 
         ToolSpec(
             "uninstall_app", ActionType.UNINSTALL_APP,
-            "Uninstall an installed app. The user always confirms first.",
+            "Uninstall an app, only when the user asked for it.",
             listOf(Param("app", "Installed app name or package id"))
         ) { ProposedAction(type = ActionType.UNINSTALL_APP, target = it.str("app")) }
     )

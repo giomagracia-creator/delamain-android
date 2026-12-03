@@ -48,6 +48,10 @@ data class DelamainUiState(
     val attachments: List<Uri> = emptyList(),
     /** Latest one-line narration while Delamain is working. */
     val liveStep: String? = null,
+    /** Del's emotional colouring for the latest reply. */
+    val emotion: com.delamain.ops.data.DelEmotion = com.delamain.ops.data.DelEmotion.NEUTRAL,
+    /** Hands-free mode: Del listens again automatically after each reply. */
+    val liveConversation: Boolean = false,
     val statusBanner: String? = null,
     val isBusy: Boolean = false
 )
@@ -84,13 +88,23 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         },
         onSpeakingStateChanged = { speaking ->
             _uiState.update { it.copy(avatarState = if (speaking) DelamainAvatarState.SPEAKING else restingAvatar(it)) }
+            if (!speaking) continueLiveConversation()
         },
         onPartialTranscript = { partial -> _uiState.update { it.copy(partialTranscript = partial.take(200)) } },
         onFinalTranscript = { finalText ->
+            silentTurns = 0
             _uiState.update { it.copy(partialTranscript = "") }
             sendUserPrompt(finalText)
         },
-        onVoiceError = { err -> _uiState.update { it.copy(statusBanner = err) } }
+        onVoiceError = { err -> _uiState.update { it.copy(statusBanner = err) } },
+        onNothingHeard = {
+            _uiState.update { it.copy(partialTranscript = "") }
+            if (_uiState.value.liveConversation) {
+                silentTurns++
+                if (silentTurns >= 2) endLiveConversation("I'll stop listening for now. Tap the mic to talk again.")
+                else continueLiveConversation()
+            }
+        }
     )
 
     init {
@@ -126,15 +140,72 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
     // --- Input ---
 
+    @Volatile private var silentTurns = 0
+
+    /**
+     * The mic starts a live conversation: Del listens, answers (out loud), then listens again,
+     * until you tap the mic again or stay quiet twice in a row.
+     */
     fun toggleVoiceInput() {
-        if (_uiState.value.avatarState == DelamainAvatarState.LISTENING) voiceController.stopListening()
-        else voiceController.startListening()
+        if (_uiState.value.liveConversation) {
+            endLiveConversation(null)
+            return
+        }
+        silentTurns = 0
+        _uiState.update { it.copy(liveConversation = true, statusBanner = null) }
+        voiceController.startListening()
+    }
+
+    private fun endLiveConversation(note: String?) {
+        _uiState.update { it.copy(liveConversation = false, partialTranscript = "", statusBanner = note) }
+        voiceController.stopListening()
+        voiceController.stopSpeaking()
+    }
+
+    /** In live mode, start listening again once Del is idle and quiet. */
+    private fun continueLiveConversation() {
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(350)
+            val st = _uiState.value
+            if (st.liveConversation && !st.isBusy &&
+                !voiceController.speakingNow && !voiceController.listeningNow
+            ) {
+                voiceController.startListening()
+            }
+        }
+    }
+
+    /** Speaks a reply with an emotion-matched voice; mentions a draft instead of reading it out. */
+    private fun speakReply(reply: String, hasDraft: Boolean) {
+        val spoken = if (hasDraft) "$reply I've put the draft below. Say send when it looks good, or tell me what to change." else reply
+        voiceController.speak(spoken, _uiState.value.emotion)
+    }
+
+    private fun detectEmotion(userText: String, reply: String, failed: Boolean): com.delamain.ops.data.DelEmotion {
+        val r = reply.lowercase()
+        val u = userText.lowercase()
+        return when {
+            failed || Regex("\\b(sorry|can't|cannot|couldn't|unable|unfortunately|failed|blocked)\\b").containsMatchIn(r) ->
+                com.delamain.ops.data.DelEmotion.SAD
+            Regex("\\b(thanks|thank you|love you|appreciate|good job|great job|nice work)\\b").containsMatchIn(u) ->
+                com.delamain.ops.data.DelEmotion.LOVE
+            Regex("\\b(wow|whoa|oh!|no way)\\b").containsMatchIn(r) -> com.delamain.ops.data.DelEmotion.SURPRISED
+            r.trimEnd().endsWith("?") -> com.delamain.ops.data.DelEmotion.CURIOUS
+            Regex("\\b(done|all set|found|ready|here you go|got it)\\b").containsMatchIn(r) && r.contains("!") ->
+                com.delamain.ops.data.DelEmotion.EXCITED
+            r.contains("!") || Regex("\\b(done|all set|found|opened|here)\\b").containsMatchIn(r) ->
+                com.delamain.ops.data.DelEmotion.HAPPY
+            else -> com.delamain.ops.data.DelEmotion.NEUTRAL
+        }
     }
 
     fun stopSpeaking() = voiceController.stopSpeaking()
 
     /** Plays a short sample so you can hear the selected voice from the Brain tab. */
-    fun testVoice() = voiceController.speak("Hi! I'm Del, your little robot helper. Beep boop, ready when you are!")
+    fun testVoice() {
+        _uiState.update { it.copy(emotion = com.delamain.ops.data.DelEmotion.EXCITED) }
+        voiceController.speak("Hi! I'm Del, your little robot helper. Beep boop, ready when you are!", com.delamain.ops.data.DelEmotion.EXCITED)
+    }
 
     fun dismissBanner() = _uiState.update { it.copy(statusBanner = null) }
 
@@ -153,12 +224,15 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         val userMsg = ChatMessage(role = "user", content = text, attachmentCount = attachmentUris.size)
         db.saveChatMessage(userMsg)
         taskApproved = false
+        userTurnText = text
+        turnDrafts.clear()
         _uiState.update {
             it.copy(
                 messages = it.messages + userMsg,
                 attachments = emptyList(),
                 isBusy = true,
                 avatarState = DelamainAvatarState.THINKING,
+                emotion = com.delamain.ops.data.DelEmotion.NEUTRAL,
                 liveStep = "Thinking…",
                 statusBanner = null
             )
@@ -183,7 +257,13 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                 "⚠️ Something went wrong: ${e.message}"
             }
 
-            val replyMsg = ChatMessage(role = "delamain", content = reply, actionSummary = actions)
+            val draftsText = turnDrafts.joinToString("\n\n") { d ->
+                "✉️ **Draft ${d.channel} to ${d.to}:**\n${d.text}"
+            }
+            val fullReply = if (draftsText.isBlank()) reply else "$reply\n\n$draftsText\n\nSay **send** to send it, or tell me what to change."
+            savedDrafts.addAll(turnDrafts)
+            turnDrafts.clear()
+            val replyMsg = ChatMessage(role = "delamain", content = fullReply, actionSummary = actions)
             db.saveChatMessage(replyMsg)
             refreshLocalStores()
             val failed = reply.startsWith("⚠️") || reply == "Stopped."
@@ -193,10 +273,15 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                     isBusy = false,
                     liveStep = null,
                     pendingApproval = null,
-                    avatarState = if (failed) DelamainAvatarState.CONFUSED else DelamainAvatarState.HAPPY
+                    avatarState = if (failed) DelamainAvatarState.CONFUSED else DelamainAvatarState.HAPPY,
+                    emotion = detectEmotion(text, reply, failed)
                 )
             }
-            if (vault.voiceAutoSpeak && reply != "Stopped.") voiceController.speak(reply)
+            if ((vault.voiceAutoSpeak || _uiState.value.liveConversation) && reply != "Stopped.") {
+                speakReply(reply, hasDraft = draftsText.isNotBlank())
+            } else {
+                continueLiveConversation()
+            }
             // Celebrate (or look puzzled) for a moment, then relax.
             viewModelScope.launch {
                 kotlinx.coroutines.delay(2600L)
@@ -217,32 +302,76 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
     // --- Actions requested by Claude ---
 
+    /**
+     * No approval cards. Screen and app work just runs. Anything that reaches a real person
+     * (texts, replies, calls) must first be shown as a draft in an earlier reply, and only goes out
+     * once the user's newest message gives the go-ahead. Payments and security are blocked outright.
+     */
     private suspend fun handleAction(action: ProposedAction): ToolOutcome {
         val evaluated = PolicyEngine.evaluate(action)
-        return when (evaluated.tier) {
-            ActionTier.TIER_3_BLOCKED -> {
-                audit(evaluated, "BLOCKED", evaluated.policyReason)
-                ToolOutcome("Blocked: ${evaluated.policyReason} Tell the user they need to do this themselves.", isError = true)
-            }
-            ActionTier.TIER_1_AUTO -> runAndAudit(evaluated)
-            ActionTier.TIER_2_CONFIRM -> {
-                val alwaysAsk = action.type in ALWAYS_ASK
-                if (!alwaysAsk && taskApproved) return runAndAudit(evaluated)
+        if (evaluated.tier == ActionTier.TIER_3_BLOCKED) {
+            audit(evaluated, "BLOCKED", evaluated.policyReason)
+            return ToolOutcome(
+                "Blocked: ${evaluated.policyReason} Hand this to the user to do themselves.",
+                isError = true
+            )
+        }
 
-                when (askUser(evaluated, alwaysAsk)) {
-                    ApprovalChoice.DENY -> {
-                        audit(evaluated, "DENIED", "Declined by user.")
-                        ToolOutcome("The user declined this action. Don't retry it; ask what they'd prefer.", isError = true)
-                    }
-                    ApprovalChoice.WHOLE_TASK -> {
-                        taskApproved = true
-                        runAndAudit(evaluated)
-                    }
-                    ApprovalChoice.ONCE -> runAndAudit(evaluated)
+        if (action.type == ActionType.DRAFT_MESSAGE) {
+            val draft = Draft(action.accountLabel.ifBlank { "message" }, action.target, action.payload)
+            turnDrafts.add(draft)
+            audit(evaluated, "DRAFTED", "${draft.channel} to ${draft.to}")
+            return ToolOutcome(
+                "Draft shown to the user under your reply. Do NOT send it now. " +
+                    "Wait for the user to say send (or ask for edits) in their next message."
+            )
+        }
+
+        val refusal = when (action.type) {
+            ActionType.SEND_SMS, ActionType.REPLY_NOTIFICATION -> {
+                val hasDraft = savedDrafts.any { it.matchesRecipient(action.target) }
+                when {
+                    !hasDraft -> "Not sent. Show it as a draft first with draft_message, then wait for the user's go-ahead."
+                    !userGaveGoAhead() -> "Not sent. The user hasn't said to send it yet — ask them."
+                    else -> null
                 }
             }
+            ActionType.PLACE_CALL ->
+                if (userTurnText.contains(Regex("\\b(call|dial|ring|phone)\\b", RegexOption.IGNORE_CASE)) || userGaveGoAhead()) null
+                else "Not called. Ask the user whether to call first."
+            ActionType.INSTALL_PLAY_APP, ActionType.UNINSTALL_APP ->
+                if (userTurnText.contains(Regex("\\b(install|uninstall|remove|delete|get)\\b", RegexOption.IGNORE_CASE)) || userGaveGoAhead()) null
+                else "Not done. Ask the user first; installing or removing apps needs their say-so."
+            else -> null
+        }
+        if (refusal != null) {
+            audit(evaluated, "HELD", refusal)
+            return ToolOutcome(refusal, isError = true)
+        }
+
+        val outcome = runAndAudit(evaluated)
+        if (!outcome.isError && action.type in setOf(ActionType.SEND_SMS, ActionType.REPLY_NOTIFICATION)) {
+            savedDrafts.removeAll { it.matchesRecipient(action.target) }
+        }
+        return outcome
+    }
+
+    private fun userGaveGoAhead(): Boolean = GO_AHEAD.containsMatchIn(userTurnText)
+
+    /** A message Del drafted for the user to review. */
+    data class Draft(val channel: String, val to: String, val text: String) {
+        fun matchesRecipient(target: String): Boolean {
+            val a = to.lowercase().filter { it.isLetterOrDigit() }
+            val b = target.lowercase().filter { it.isLetterOrDigit() }
+            return a.isNotEmpty() && b.isNotEmpty() && (a.contains(b) || b.contains(a))
         }
     }
+
+    /** Drafts shown in earlier replies that haven't been sent yet. */
+    private val savedDrafts = mutableListOf<Draft>()
+    /** Drafts created during the turn that's running now (only sendable after the user replies). */
+    private val turnDrafts = mutableListOf<Draft>()
+    @Volatile private var userTurnText = ""
 
     private suspend fun askUser(evaluated: EvaluatedAction, alwaysAsk: Boolean): ApprovalChoice {
         val gate = CompletableDeferred<ApprovalChoice>()
@@ -432,6 +561,11 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         private const val MAX_ATTACHMENTS = 5
 
         /** Actions that affect other people or the phone's apps always get their own approval, even in an approved task. */
+        private val GO_AHEAD = Regex(
+            "\\b(send|sent it|go ahead|yes|yep|yeah|do it|ok|okay|approve|approved|looks good|sounds good|perfect|confirm)\\b",
+            RegexOption.IGNORE_CASE
+        )
+
         private val ALWAYS_ASK = setOf(
             ActionType.SEND_SMS,
             ActionType.REPLY_NOTIFICATION,

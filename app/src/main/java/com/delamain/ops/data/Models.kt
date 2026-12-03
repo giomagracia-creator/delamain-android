@@ -2,6 +2,9 @@ package com.delamain.ops.data
 
 import kotlinx.serialization.Serializable
 
+/** Del's emotional colouring, layered on top of what it's doing. */
+enum class DelEmotion { NEUTRAL, HAPPY, EXCITED, SAD, LOVE, CURIOUS, SURPRISED }
+
 enum class DelamainAvatarState {
     IDLE,
     LISTENING,
@@ -40,6 +43,7 @@ enum class ActionType {
     READ_SCREEN,
     LOOK_AT_SCREEN,
     OPEN_LINK,
+    DRAFT_MESSAGE,
     UI_TAP_ELEMENT,
     UI_TAP_POINT,
     UI_SWIPE,

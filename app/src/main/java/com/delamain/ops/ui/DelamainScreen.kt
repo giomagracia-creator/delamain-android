@@ -182,6 +182,7 @@ fun DelamainOpsScreen(
             // The mascot.
             DelMascot(
                 state = mood,
+                emotion = state.emotion,
                 audioAmplitude = state.audioAmplitude,
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
@@ -283,20 +284,6 @@ fun DelamainOpsScreen(
                 )
             }
 
-            // Approval request.
-            state.pendingApproval?.let { pending ->
-                ApprovalCard(
-                    evaluated = pending,
-                    alwaysAsk = state.pendingAlwaysAsk,
-                    onApprove = onApproveAction,
-                    onApproveTask = onApproveTask,
-                    onDeny = onDenyAction,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                )
-            }
-
             // Conversation.
             LazyColumn(
                 state = listState,
@@ -344,8 +331,9 @@ fun DelamainOpsScreen(
                 canSend = canSend,
                 mood = mood,
                 moodTint = moodTint,
+                live = state.liveConversation,
                 onPickPhotos = onPickPhotos,
-                onMic = { if (mood == DelamainAvatarState.SPEAKING) onStopSpeaking() else onToggleMic() },
+                onMic = { if (mood == DelamainAvatarState.SPEAKING && !state.liveConversation) onStopSpeaking() else onToggleMic() },
                 onSend = {
                     onSendPrompt(draft)
                     draft = ""
@@ -362,11 +350,12 @@ private fun InputPill(
     canSend: Boolean,
     mood: DelamainAvatarState,
     moodTint: Color,
+    live: Boolean,
     onPickPhotos: () -> Unit,
     onMic: () -> Unit,
     onSend: () -> Unit
 ) {
-    val listening = mood == DelamainAvatarState.LISTENING
+    val listening = mood == DelamainAvatarState.LISTENING || live
     val speaking = mood == DelamainAvatarState.SPEAKING
 
     Row(
@@ -386,7 +375,7 @@ private fun InputPill(
         TextField(
             value = draft,
             onValueChange = onDraftChange,
-            placeholder = { Text("Ask Del anything…", color = DelamainTextMuted, fontSize = 15.sp) },
+            placeholder = { Text(if (live) "Live chat on — just talk" else "Ask Del anything…", color = DelamainTextMuted, fontSize = 15.sp) },
             minLines = 1,
             maxLines = 6,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),

@@ -21,6 +21,7 @@ import kotlin.math.sqrt
  */
 class RobotVoicePlayer(
     private val style: Style = Style.BOY,
+    private val emotion: com.delamain.ops.data.DelEmotion = com.delamain.ops.data.DelEmotion.NEUTRAL,
     private val onLevel: (Float) -> Unit,
     private val onFinished: () -> Unit
 ) {
@@ -49,7 +50,7 @@ class RobotVoicePlayer(
                 val decoded = readWav(wav) ?: return@Thread
                 val (samples, rate) = decoded
                 val robot = robotize(samples, rate)
-                stream(robot, rate)
+                stream(chirp(rate) + robot, rate)
             } catch (_: Exception) {
                 // Fall through to onFinished so the UI never gets stuck in "talking".
             } finally {
@@ -131,6 +132,41 @@ class RobotVoicePlayer(
         }
         val gain = 0.9f / peak
         return ShortArray(out.size) { i -> (out[i] * gain * 32767f).roundToInt().coerceIn(-32768, 32767).toShort() }
+    }
+
+    /**
+     * A tiny R2-style "beep" before Del talks, shaped by emotion: rising and bouncy when happy,
+     * a falling "aww" when sad, an upward "hm?" when curious, a quick "doo-dee" otherwise.
+     */
+    private fun chirp(rate: Int): ShortArray {
+        data class Blip(val fromHz: Double, val toHz: Double, val ms: Int)
+        val blips = when (emotion) {
+            com.delamain.ops.data.DelEmotion.EXCITED -> listOf(Blip(900.0, 1400.0, 55), Blip(1200.0, 1900.0, 55), Blip(1600.0, 2300.0, 70))
+            com.delamain.ops.data.DelEmotion.HAPPY -> listOf(Blip(1000.0, 1500.0, 60), Blip(1300.0, 1900.0, 70))
+            com.delamain.ops.data.DelEmotion.LOVE -> listOf(Blip(1100.0, 1300.0, 90), Blip(1300.0, 1100.0, 110))
+            com.delamain.ops.data.DelEmotion.SURPRISED -> listOf(Blip(700.0, 2200.0, 120))
+            com.delamain.ops.data.DelEmotion.CURIOUS -> listOf(Blip(800.0, 1500.0, 130))
+            com.delamain.ops.data.DelEmotion.SAD -> listOf(Blip(1300.0, 700.0, 180))
+            com.delamain.ops.data.DelEmotion.NEUTRAL -> listOf(Blip(1100.0, 1100.0, 45), Blip(1500.0, 1500.0, 55))
+        }
+        val gap = rate * 25 / 1000
+        val total = blips.sumOf { rate * it.ms / 1000 + gap } + rate * 60 / 1000
+        val out = ShortArray(total)
+        var pos = 0
+        var phase = 0.0
+        blips.forEach { b ->
+            val len = rate * b.ms / 1000
+            for (i in 0 until len) {
+                val f = b.fromHz + (b.toHz - b.fromHz) * i / len
+                phase += 2 * PI * f / rate
+                val env = sin(PI * i / len) // smooth fade in/out
+                // Square-ish tone (sine + a little 3rd harmonic) sounds more "robot" than a pure sine.
+                val v = (sin(phase) + 0.25 * sin(3 * phase)) * env * 0.28
+                out[pos++] = (v * 32767).toInt().coerceIn(-32768, 32767).toShort()
+            }
+            pos += gap
+        }
+        return out
     }
 
     /** Reads a 16-bit PCM WAV into mono floats. Returns null for formats it doesn't understand. */

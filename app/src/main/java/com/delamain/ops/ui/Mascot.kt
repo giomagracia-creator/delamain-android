@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import com.delamain.ops.data.DelEmotion
 import com.delamain.ops.data.DelamainAvatarState
 import kotlin.math.PI
 import kotlin.math.abs
@@ -73,7 +74,8 @@ fun moodColor(state: DelamainAvatarState): Color = moodGlow(state)
 fun DelMascot(
     state: DelamainAvatarState,
     audioAmplitude: Float,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    emotion: DelEmotion = DelEmotion.NEUTRAL
 ) {
     val infinite = rememberInfiniteTransition(label = "del")
 
@@ -106,7 +108,29 @@ fun DelMascot(
         label = "blink"
     )
 
-    val glow by animateColorAsState(moodGlow(state), tween(450), label = "glow")
+    // Occasional cheeky wink while idle (left eye only), every ~9 s.
+    val wink by infinite.animateFloat(
+        initialValue = 1f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            keyframes {
+                durationMillis = 9300
+                1f at 0
+                1f at 8700
+                0.08f at 8850
+                0.08f at 9050
+                1f at 9200
+            }
+        ),
+        label = "wink"
+    )
+    val showsEmotion = emotion != DelEmotion.NEUTRAL &&
+        (state == DelamainAvatarState.IDLE || state == DelamainAvatarState.SPEAKING || state == DelamainAvatarState.HAPPY)
+    val glow by animateColorAsState(
+        if (showsEmotion) emotionGlow(emotion) else moodGlow(state),
+        tween(450),
+        label = "glow"
+    )
     val ampRaw by animateFloatAsState(
         if (audioAmplitude.isNaN()) 0f else audioAmplitude.coerceIn(0f, 1f),
         spring(),
@@ -212,7 +236,11 @@ fun DelMascot(
                 cornerRadius = CornerRadius(s * 0.09f)
             )
 
-            drawFace(state, face, s, t, fast, blink, amp, glow)
+            if (showsEmotion) {
+                drawEmotionFace(emotion, state == DelamainAvatarState.SPEAKING, face, s, t, fast, blink, amp, glow)
+            } else {
+                drawFace(state, face, s, t, fast, blink, amp, glow, if (state == DelamainAvatarState.IDLE) wink else 1f)
+            }
         }
     }
 }
@@ -265,7 +293,8 @@ private fun DrawScope.drawFace(
     fast: Float,
     blink: Float,
     amp: Float,
-    glow: Color
+    glow: Color,
+    leftWink: Float = 1f
 ) {
     // Where the eyes look.
     val look = when (state) {
@@ -353,7 +382,7 @@ private fun DrawScope.drawFace(
         }
 
         DelamainAvatarState.IDLE -> {
-            drawEye(leftEye, eyeW, eyeH * blink)
+            drawEye(leftEye, eyeW, eyeH * blink * leftWink)
             drawEye(rightEye, eyeW, eyeH * blink)
             val smile = Path().apply {
                 moveTo(face.center.x - s * 0.06f, mouthY - s * 0.01f)
@@ -400,4 +429,137 @@ private fun DrawScope.drawWavyMouth(cx: Float, y: Float, s: Float, phase: Float,
         }
     }
     drawPath(p, color, style = Stroke(s * 0.018f, cap = StrokeCap.Round))
+}
+
+private fun emotionGlow(emotion: DelEmotion): Color = when (emotion) {
+    DelEmotion.HAPPY -> Color(0xFF7CFF8A)
+    DelEmotion.EXCITED -> Color(0xFFFFD84D)
+    DelEmotion.LOVE -> Color(0xFFFF6FAE)
+    DelEmotion.SAD -> Color(0xFF6FA8FF)
+    DelEmotion.CURIOUS -> Color(0xFFA98BFF)
+    DelEmotion.SURPRISED -> Color(0xFF3DDCFF)
+    DelEmotion.NEUTRAL -> Color(0xFFFF8A5B)
+}
+
+/** Faces for Del's emotions. While speaking, the mouth keeps lip-syncing on top of the emotional eyes. */
+private fun DrawScope.drawEmotionFace(
+    emotion: DelEmotion,
+    speaking: Boolean,
+    face: Rect,
+    s: Float,
+    t: Float,
+    fast: Float,
+    blink: Float,
+    amp: Float,
+    glow: Color
+) {
+    val eyeY = face.top + face.height * 0.42f
+    val eyeGap = face.width * 0.2f
+    val left = Offset(face.center.x - eyeGap, eyeY)
+    val right = Offset(face.center.x + eyeGap, eyeY)
+    val eyeW = s * 0.065f
+    val eyeH = s * 0.10f
+    val mouthY = face.top + face.height * 0.74f
+    val stroke = s * 0.022f
+
+    // Eyes
+    when (emotion) {
+        DelEmotion.HAPPY, DelEmotion.EXCITED -> listOf(left, right).forEach { c ->
+            val bounce = if (emotion == DelEmotion.EXCITED) abs(sin(fast * 2)) * s * 0.01f else 0f
+            val p = Path().apply {
+                moveTo(c.x - eyeW * 0.7f, c.y + eyeH * 0.15f - bounce)
+                quadraticBezierTo(c.x, c.y - eyeH * 0.55f - bounce, c.x + eyeW * 0.7f, c.y + eyeH * 0.15f - bounce)
+            }
+            drawPath(p, EyeColor, style = Stroke(stroke, cap = StrokeCap.Round))
+        }
+        DelEmotion.LOVE -> listOf(left, right).forEach { c ->
+            val beat = 1f + 0.12f * abs(sin(fast))
+            drawHeart(c, s * 0.06f * beat, Color(0xFFFF6FAE))
+        }
+        DelEmotion.SAD -> {
+            listOf(left, right).forEachIndexed { i, c ->
+                drawEye(Offset(c.x, c.y + eyeH * 0.15f), eyeW, eyeH * 0.6f * blink)
+                val dir = if (i == 0) 1 else -1
+                drawLine(
+                    EyeColor,
+                    Offset(c.x - eyeW * dir, c.y - eyeH * 0.55f),
+                    Offset(c.x + eyeW * 0.6f * dir, c.y - eyeH * 0.85f),
+                    stroke * 0.7f,
+                    StrokeCap.Round
+                )
+            }
+            // A little tear that slides down.
+            val tearY = right.y + eyeH * 0.5f + ((t / (2 * PI).toFloat()) % 1f) * s * 0.06f
+            drawCircle(Color(0xFF8CCBFF), radius = s * 0.012f, center = Offset(right.x + eyeW * 0.4f, tearY))
+        }
+        DelEmotion.CURIOUS -> {
+            drawEye(left, eyeW, eyeH * 0.8f * blink)
+            drawEye(right, eyeW * 1.15f, eyeH * 1.2f * blink)
+            drawLine(EyeColor, Offset(right.x - eyeW, right.y - eyeH * 1.05f), Offset(right.x + eyeW, right.y - eyeH * 1.25f), stroke * 0.7f, StrokeCap.Round)
+        }
+        DelEmotion.SURPRISED -> listOf(left, right).forEach { c ->
+            drawCircle(EyeColor.copy(alpha = 0.25f), radius = eyeW * 1.15f, center = c)
+            drawCircle(EyeColor, radius = eyeW * 0.85f * blink.coerceAtLeast(0.2f), center = c)
+            drawCircle(Color.White, radius = eyeW * 0.2f, center = Offset(c.x + eyeW * 0.25f, c.y - eyeW * 0.25f))
+        }
+        DelEmotion.NEUTRAL -> {
+            drawEye(left, eyeW, eyeH * blink)
+            drawEye(right, eyeW, eyeH * blink)
+        }
+    }
+
+    // Mouth: lip-sync while speaking, otherwise an emotional shape.
+    if (speaking) {
+        val open = s * (0.012f + (0.3f + 0.7f * abs(sin(fast * 1.7f))) * (0.02f + amp * 0.05f))
+        val width = if (emotion == DelEmotion.SAD) s * 0.09f else s * 0.12f
+        drawRoundRect(
+            color = glow,
+            topLeft = Offset(face.center.x - width / 2, mouthY - open / 2),
+            size = Size(width, open),
+            cornerRadius = CornerRadius(open / 2)
+        )
+    } else {
+        when (emotion) {
+            DelEmotion.HAPPY, DelEmotion.LOVE -> {
+                val smile = Path().apply {
+                    moveTo(face.center.x - s * 0.07f, mouthY - s * 0.012f)
+                    quadraticBezierTo(face.center.x, mouthY + s * 0.055f, face.center.x + s * 0.07f, mouthY - s * 0.012f)
+                }
+                drawPath(smile, glow, style = Stroke(stroke, cap = StrokeCap.Round))
+            }
+            DelEmotion.EXCITED -> {
+                val grin = Path().apply {
+                    moveTo(face.center.x - s * 0.08f, mouthY - s * 0.02f)
+                    quadraticBezierTo(face.center.x, mouthY + s * 0.09f, face.center.x + s * 0.08f, mouthY - s * 0.02f)
+                    close()
+                }
+                drawPath(grin, glow)
+            }
+            DelEmotion.SAD -> {
+                val frown = Path().apply {
+                    moveTo(face.center.x - s * 0.055f, mouthY + s * 0.02f)
+                    quadraticBezierTo(face.center.x, mouthY - s * 0.03f, face.center.x + s * 0.055f, mouthY + s * 0.02f)
+                }
+                drawPath(frown, glow, style = Stroke(stroke, cap = StrokeCap.Round))
+            }
+            DelEmotion.CURIOUS -> drawLine(glow, Offset(face.center.x - s * 0.02f, mouthY + s * 0.005f), Offset(face.center.x + s * 0.045f, mouthY - s * 0.01f), stroke, StrokeCap.Round)
+            DelEmotion.SURPRISED -> drawCircle(glow, radius = s * 0.03f, center = Offset(face.center.x, mouthY), style = Stroke(stroke * 0.9f))
+            DelEmotion.NEUTRAL -> drawLine(glow, Offset(face.center.x - s * 0.04f, mouthY), Offset(face.center.x + s * 0.04f, mouthY), stroke, StrokeCap.Round)
+        }
+    }
+
+    if (emotion == DelEmotion.HAPPY || emotion == DelEmotion.LOVE || emotion == DelEmotion.EXCITED) {
+        drawBlush(left, right, s)
+    }
+}
+
+private fun DrawScope.drawHeart(center: Offset, size: Float, color: Color) {
+    val p = Path().apply {
+        moveTo(center.x, center.y + size * 0.9f)
+        cubicTo(center.x - size * 1.4f, center.y, center.x - size * 0.7f, center.y - size * 1.1f, center.x, center.y - size * 0.35f)
+        cubicTo(center.x + size * 0.7f, center.y - size * 1.1f, center.x + size * 1.4f, center.y, center.x, center.y + size * 0.9f)
+        close()
+    }
+    drawPath(p, color)
+    drawCircle(Color.White.copy(alpha = 0.7f), radius = size * 0.18f, center = Offset(center.x - size * 0.4f, center.y - size * 0.35f))
 }

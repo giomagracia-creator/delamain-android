@@ -22,7 +22,9 @@ class VoiceController(
     private val onSpeakingStateChanged: (Boolean) -> Unit,
     private val onPartialTranscript: (String) -> Unit,
     private val onFinalTranscript: (String) -> Unit,
-    private val onVoiceError: (String) -> Unit
+    private val onVoiceError: (String) -> Unit,
+    /** Called when listening ended without hearing words (silence, timeout, or a dropped recognizer). */
+    private val onNothingHeard: () -> Unit = {}
 ) : TextToSpeech.OnInitListener {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -49,6 +51,7 @@ class VoiceController(
                         if (utteranceId == pendingSynthId) playRobotFile()
                         return
                     }
+                    speakingNow = false
                     mainHandler.post {
                         onSpeakingStateChanged(false)
                         onRmsChanged(0f)
@@ -125,11 +128,15 @@ class VoiceController(
                     }
 
                     override fun onError(error: Int) {
+                        listeningNow = false
                         onListeningStateChanged(false)
                         emitLevel(0f)
                         val message = when (error) {
                             SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_CLIENT,
-                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> null
+                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT, SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> {
+                                onNothingHeard()
+                                null
+                            }
                             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Del needs microphone access. Open Brain → step 1."
                             SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Voice input needs an internet connection."
                             SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "The mic is busy. Try again in a second."
@@ -139,6 +146,7 @@ class VoiceController(
                     }
 
                     override fun onResults(results: Bundle?) {
+                        listeningNow = false
                         onListeningStateChanged(false)
                         emitLevel(0f)
                         val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -169,12 +177,14 @@ class VoiceController(
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             }
+            listeningNow = true
             speechRecognizer?.startListening(intent)
         }
     }
 
     fun stopListening() {
         mainHandler.post {
+            listeningNow = false
             runCatching { speechRecognizer?.stopListening() }
             onListeningStateChanged(false)
             onRmsChanged(0f)
@@ -187,13 +197,12 @@ class VoiceController(
     @Volatile private var robotPlayer: RobotVoicePlayer? = null
     private val synthFile by lazy { java.io.File(context.cacheDir, "del_voice.wav") }
 
-    fun speak(text: String) {
+    fun speak(text: String, emotion: com.delamain.ops.data.DelEmotion = com.delamain.ops.data.DelEmotion.NEUTRAL) {
         if (!ttsReady || text.isBlank()) return
         stopSpeaking()
-        val clean = text
-            .replace(Regex("[*_`#>]"), "")
-            .replace(Regex("[\\p{So}\\p{Cn}]"), "") // drop emoji so they aren't read aloud
-            .take(1200)
+        val clean = speechText(text)
+        if (clean.isBlank()) return
+        currentEmotion = emotion
 
         val style = voiceStyle()
         currentStyle = style
@@ -201,32 +210,64 @@ class VoiceController(
             useDefaultVoice()
             tts?.setPitch(1.0f)
             tts?.setSpeechRate(1.04f)
+            speakingNow = true
             tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString())
             return
         }
 
+        // Emotion nudges pitch and pace: brighter and quicker when happy, softer and slower when sorry.
+        val (pitchShift, rateShift) = when (emotion) {
+            com.delamain.ops.data.DelEmotion.EXCITED -> 0.15f to 0.08f
+            com.delamain.ops.data.DelEmotion.HAPPY -> 0.08f to 0.04f
+            com.delamain.ops.data.DelEmotion.LOVE -> 0.06f to -0.04f
+            com.delamain.ops.data.DelEmotion.SURPRISED -> 0.18f to 0.05f
+            com.delamain.ops.data.DelEmotion.CURIOUS -> 0.05f to 0f
+            com.delamain.ops.data.DelEmotion.SAD -> -0.15f to -0.1f
+            com.delamain.ops.data.DelEmotion.NEUTRAL -> 0f to 0f
+        }
         if (style == "boy") {
             // Robot boy: a male voice lifted into a young, bright register, a little quick and bouncy.
             useBoyVoice()
-            tts?.setPitch(1.55f)
-            tts?.setSpeechRate(1.1f)
+            tts?.setPitch(1.55f + pitchShift)
+            tts?.setSpeechRate(1.1f + rateShift)
         } else {
             // Chibi: very high and quick.
             useDefaultVoice()
-            tts?.setPitch(1.75f)
-            tts?.setSpeechRate(1.12f)
+            tts?.setPitch(1.75f + pitchShift)
+            tts?.setSpeechRate(1.12f + rateShift)
         }
         val id = SYNTH_PREFIX + UUID.randomUUID()
         pendingSynthId = id
+        speakingNow = true
         mainHandler.post { onSpeakingStateChanged(true) }
         val result = tts?.synthesizeToFile(clean, Bundle(), synthFile, id)
         if (result != TextToSpeech.SUCCESS) {
             pendingSynthId = null
+            speakingNow = false
             mainHandler.post { onSpeakingStateChanged(false) }
         }
     }
 
     @Volatile private var currentStyle = "boy"
+    @Volatile private var currentEmotion = com.delamain.ops.data.DelEmotion.NEUTRAL
+
+    /**
+     * What Del actually says out loud: no links, markdown, emoji, bullets or app notes.
+     * Links become a short "there's a link below".
+     */
+    private fun speechText(text: String): String {
+        var t = text
+        val urlRegex = Regex("(https?://|www\\.)\\S+|\\b[a-z0-9-]+\\.(com|ca|org|net|io|ai|app|dev)(/\\S*)?\\b", RegexOption.IGNORE_CASE)
+        val hadLink = urlRegex.containsMatchIn(t)
+        t = t.replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1") // [label](url) → label
+        t = t.replace(urlRegex, "")
+        t = t.replace(Regex("(?m)^\\s*[-*•]\\s+"), "")
+        t = t.replace(Regex("[*_`#>|~]"), "")
+        t = t.replace(Regex("[\\p{So}\\p{Cn}\\p{Cs}]"), "")
+        t = t.replace(Regex("\\s+([.,!?])"), "$1").replace(Regex("[ \\t]{2,}"), " ").trim()
+        if (hadLink) t = "$t There's a link below."
+        return t.take(900)
+    }
     private var defaultVoice: android.speech.tts.Voice? = null
 
     private fun useDefaultVoice() {
@@ -255,8 +296,10 @@ class VoiceController(
         pendingSynthId = null
         val player = RobotVoicePlayer(
             style = if (currentStyle == "chibi") RobotVoicePlayer.Style.CHIBI else RobotVoicePlayer.Style.BOY,
+            emotion = currentEmotion,
             onLevel = { level -> mainHandler.post { onRmsChanged(level) } },
             onFinished = {
+                speakingNow = false
                 mainHandler.post {
                     onSpeakingStateChanged(false)
                     onRmsChanged(0f)
@@ -268,13 +311,23 @@ class VoiceController(
     }
 
     fun stopSpeaking() {
+        val wasSpeaking = speakingNow
+        speakingNow = false
         pendingSynthId = null
         tts?.stop()
         robotPlayer?.stop()
         robotPlayer = null
-        onSpeakingStateChanged(false)
-        onRmsChanged(0f)
+        // Only report a change if Del was actually talking, so callers don't react to no-op stops.
+        if (wasSpeaking) {
+            onSpeakingStateChanged(false)
+            onRmsChanged(0f)
+        }
     }
+
+    @Volatile var speakingNow = false
+        private set
+    @Volatile var listeningNow = false
+        private set
 
     fun shutdown() {
         mainHandler.post {
