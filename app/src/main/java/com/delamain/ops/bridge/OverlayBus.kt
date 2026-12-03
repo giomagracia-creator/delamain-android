@@ -1,0 +1,58 @@
+package com.delamain.ops.bridge
+
+import com.delamain.ops.data.DelEmotion
+import com.delamain.ops.data.DelamainAvatarState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import java.util.concurrent.atomic.AtomicInteger
+
+/** What the floating Del bubble shows. */
+data class OverlaySnapshot(
+    val mood: DelamainAvatarState = DelamainAvatarState.IDLE,
+    val emotion: DelEmotion = DelEmotion.NEUTRAL,
+    val amplitude: Float = 0f,
+    val liveStep: String? = null,
+    val partialTranscript: String = "",
+    val lastReply: String = "",
+    val isBusy: Boolean = false,
+    val liveConversation: Boolean = false
+)
+
+/** Things you can do from the floating bubble. */
+sealed interface OverlayCommand {
+    data class SendText(val text: String) : OverlayCommand
+    data object ToggleMic : OverlayCommand
+    data object StopTask : OverlayCommand
+}
+
+/**
+ * Connects the chat (view model) and the floating bubble (drawn by the accessibility service).
+ */
+object OverlayBus {
+    val state = MutableStateFlow(OverlaySnapshot())
+    val commands = MutableSharedFlow<OverlayCommand>(extraBufferCapacity = 8)
+
+    /** True while the Delamain app itself is on screen; the bubble stays hidden then. */
+    val appVisible = MutableStateFlow(false)
+
+    /** Time of the last task or conversation, so the bubble lingers a while afterwards. */
+    val lastActivityAt = MutableStateFlow(0L)
+
+    /** True while Del is taking a screenshot or touching the screen; the bubble steps aside. */
+    val suppressed = MutableStateFlow(false)
+    private val suppressCount = AtomicInteger(0)
+
+    /** Hides the bubble while [block] runs (nesting-safe), giving the screen a moment to redraw first. */
+    suspend fun <T> withBubbleHidden(block: suspend () -> T): T {
+        if (suppressCount.incrementAndGet() == 1) {
+            suppressed.value = true
+            delay(120)
+        }
+        try {
+            return block()
+        } finally {
+            if (suppressCount.decrementAndGet() == 0) suppressed.value = false
+        }
+    }
+}

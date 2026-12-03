@@ -18,9 +18,12 @@ class DelamainAccessibilityService : AccessibilityService() {
     /** Screenshots, element map and gestures used by Claude's screen tools. */
     val screen: ScreenController by lazy { ScreenController(this) }
 
+    private var overlay: DelOverlay? = null
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        runCatching { overlay = DelOverlay(this).also { it.start() } }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -40,6 +43,8 @@ class DelamainAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        runCatching { overlay?.stop() }
+        overlay = null
         super.onDestroy()
         if (instance === this) {
             instance = null

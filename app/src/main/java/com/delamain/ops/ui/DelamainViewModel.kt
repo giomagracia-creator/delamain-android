@@ -108,6 +108,31 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     )
 
     init {
+        // Mirror Del's state to the floating bubble and take commands from it.
+        viewModelScope.launch {
+            uiState.collect { st ->
+                val last = st.messages.lastOrNull { it.role == "delamain" }?.content.orEmpty()
+                com.delamain.ops.bridge.OverlayBus.state.value = com.delamain.ops.bridge.OverlaySnapshot(
+                    mood = st.avatarState,
+                    emotion = st.emotion,
+                    amplitude = st.audioAmplitude,
+                    liveStep = if (st.isBusy) st.liveStep else null,
+                    partialTranscript = st.partialTranscript,
+                    lastReply = last.take(1200),
+                    isBusy = st.isBusy,
+                    liveConversation = st.liveConversation
+                )
+            }
+        }
+        viewModelScope.launch {
+            com.delamain.ops.bridge.OverlayBus.commands.collect { cmd ->
+                when (cmd) {
+                    is com.delamain.ops.bridge.OverlayCommand.SendText -> sendUserPrompt(cmd.text)
+                    com.delamain.ops.bridge.OverlayCommand.ToggleMic -> toggleVoiceInput()
+                    com.delamain.ops.bridge.OverlayCommand.StopTask -> stopTask()
+                }
+            }
+        }
         DelamainNotificationListener.onNewEventCallback = { refreshLocalStores() }
         app.takeLastCrashReport()?.let { report ->
             val note = ChatMessage(
@@ -152,6 +177,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             return
         }
         silentTurns = 0
+        com.delamain.ops.bridge.OverlayBus.lastActivityAt.value = System.currentTimeMillis()
         _uiState.update { it.copy(liveConversation = true, statusBanner = null) }
         voiceController.startListening()
     }
@@ -226,6 +252,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         taskApproved = false
         userTurnText = text
         turnDrafts.clear()
+        com.delamain.ops.bridge.OverlayBus.lastActivityAt.value = System.currentTimeMillis()
         _uiState.update {
             it.copy(
                 messages = it.messages + userMsg,
@@ -261,6 +288,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                 "✉️ **Draft ${d.channel} to ${d.to}:**\n${d.text}"
             }
             val fullReply = if (draftsText.isBlank()) reply else "$reply\n\n$draftsText\n\nSay **send** to send it, or tell me what to change."
+            com.delamain.ops.bridge.OverlayBus.lastActivityAt.value = System.currentTimeMillis()
             savedDrafts.addAll(turnDrafts)
             turnDrafts.clear()
             val replyMsg = ChatMessage(role = "delamain", content = fullReply, actionSummary = actions)
@@ -404,7 +432,13 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     private suspend fun runAndAudit(evaluated: EvaluatedAction): ToolOutcome {
         val acting = evaluated.tier != ActionTier.TIER_1_AUTO || evaluated.action.type == ActionType.LOOK_AT_SCREEN
         if (acting) _uiState.update { it.copy(avatarState = DelamainAvatarState.WORKING) }
-        val outcome = execute(evaluated.action)
+        val touchesScreen = evaluated.action.type in setOf(
+            ActionType.UI_TAP_ELEMENT, ActionType.UI_TAP_POINT, ActionType.UI_SWIPE,
+            ActionType.UI_SCROLL, ActionType.UI_TAP_TEXT, ActionType.UI_TYPE_TEXT
+        )
+        val outcome = if (touchesScreen) {
+            com.delamain.ops.bridge.OverlayBus.withBubbleHidden { execute(evaluated.action) }
+        } else execute(evaluated.action)
         if (acting) _uiState.update { it.copy(avatarState = if (it.isBusy) DelamainAvatarState.THINKING else it.avatarState) }
         val detail = outcome.getOrElse { it.message ?: "Failed" }
         audit(evaluated, if (outcome.isSuccess) "EXECUTED" else "FAILED", detail)

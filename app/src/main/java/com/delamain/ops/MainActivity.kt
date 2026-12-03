@@ -64,6 +64,16 @@ import com.delamain.ops.ui.theme.ObsidianSurface
 @OptIn(ExperimentalLayoutApi::class)
 class MainActivity : ComponentActivity() {
 
+    override fun onStart() {
+        super.onStart()
+        com.delamain.ops.bridge.OverlayBus.appVisible.value = true
+    }
+
+    override fun onStop() {
+        com.delamain.ops.bridge.OverlayBus.appVisible.value = false
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 

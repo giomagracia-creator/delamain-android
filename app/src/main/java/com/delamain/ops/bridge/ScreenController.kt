@@ -44,8 +44,9 @@ class ScreenController(private val service: DelamainAccessibilityService) {
             )
         }
 
-        val image = if (includeScreenshot) screenshot() else null
-        val list = buildElementList(root)
+        // Step the floating bubble aside so it isn't in the screenshot.
+        val image = if (includeScreenshot) OverlayBus.withBubbleHidden { screenshot() } else null
+        val list = buildElementList(service.rootInActiveWindow ?: root)
         val description = buildString {
             appendLine("App in front: ${pkg.ifBlank { "unknown" }}")
             if (image == null && includeScreenshot) appendLine("(Screenshot unavailable — this app may block screenshots. Use the element list.)")
