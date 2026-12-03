@@ -75,7 +75,9 @@ fun DelMascot(
     state: DelamainAvatarState,
     audioAmplitude: Float,
     modifier: Modifier = Modifier,
-    emotion: DelEmotion = DelEmotion.NEUTRAL
+    emotion: DelEmotion = DelEmotion.NEUTRAL,
+    /** Extra lean in degrees, e.g. while flying across the screen. */
+    lean: Float = 0f
 ) {
     val infinite = rememberInfiniteTransition(label = "del")
 
@@ -195,7 +197,7 @@ fun DelMascot(
         val headH = s * 0.5f * (1f - squash * 0.05f)
         val head = Rect(cx - headW / 2, cy - headH / 2, cx + headW / 2, cy + headH / 2)
 
-        rotate(tilt, pivot = Offset(cx, cy)) {
+        rotate(tilt + lean, pivot = Offset(cx, cy)) {
             drawAntenna(state, head, s, glow, t, fast)
             drawEars(head, s, state, fast)
 

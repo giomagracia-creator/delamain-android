@@ -391,6 +391,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             db.saveChatMessage(replyMsg)
             refreshLocalStores()
             val failed = reply.startsWith("⚠️") || reply == "Stopped."
+            com.delamain.ops.bridge.OverlayBus.focus.value = null
             if (voiceController.listeningNow && !_uiState.value.liveConversation) voiceController.stopListening()
             _uiState.update {
                 it.copy(
@@ -548,9 +549,22 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             ActionType.UI_TAP_ELEMENT, ActionType.UI_TAP_POINT, ActionType.UI_SWIPE,
             ActionType.UI_SCROLL, ActionType.UI_TAP_TEXT, ActionType.UI_TYPE_TEXT
         )
+        val bus = com.delamain.ops.bridge.OverlayBus
+        var aim: Pair<Int, Int>? = null
+        if (touchesScreen) {
+            // Fly the floating Del next to the spot first, so you can see what it's about to touch.
+            aim = DelamainAccessibilityService.instance?.screen?.targetFor(evaluated.action.type, evaluated.action.target)
+            aim?.let { (x, y) ->
+                bus.focus.value = com.delamain.ops.bridge.FocusPoint(x, y, evaluated.action.type.name.lowercase())
+                if (!bus.appVisible.value) kotlinx.coroutines.delay(560)
+            }
+        } else if (evaluated.action.type == ActionType.OPEN_APP || evaluated.action.type == ActionType.OPEN_LINK) {
+            bus.focus.value = com.delamain.ops.bridge.FocusPoint(0, 0, "launch")
+        }
         val outcome = if (touchesScreen) {
-            com.delamain.ops.bridge.OverlayBus.withBubbleHidden { execute(evaluated.action) }
+            bus.withBubbleHidden { execute(evaluated.action) }
         } else execute(evaluated.action)
+        if (outcome.isSuccess) aim?.let { (x, y) -> bus.tapFx.tryEmit(com.delamain.ops.bridge.FocusPoint(x, y, "tap")) }
         if (acting) _uiState.update { it.copy(avatarState = if (it.isBusy) DelamainAvatarState.THINKING else it.avatarState) }
         val detail = outcome.getOrElse { it.message ?: "Failed" }
         audit(evaluated, if (outcome.isSuccess) "EXECUTED" else "FAILED", detail)

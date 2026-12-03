@@ -19,6 +19,9 @@ data class OverlaySnapshot(
     val liveConversation: Boolean = false
 )
 
+/** A spot on screen Del is about to act on (real screen pixels). */
+data class FocusPoint(val x: Int, val y: Int, val kind: String, val stamp: Long = System.nanoTime())
+
 /** Things you can do from the floating bubble. */
 sealed interface OverlayCommand {
     data class SendText(val text: String) : OverlayCommand
@@ -32,6 +35,12 @@ sealed interface OverlayCommand {
 object OverlayBus {
     val state = MutableStateFlow(OverlaySnapshot())
     val commands = MutableSharedFlow<OverlayCommand>(extraBufferCapacity = 8)
+
+    /** Where Del should fly to next (null = go home to the corner). */
+    val focus = MutableStateFlow<FocusPoint?>(null)
+
+    /** A ripple to draw where Del just touched. */
+    val tapFx = MutableSharedFlow<FocusPoint>(extraBufferCapacity = 4)
 
     /** True while the Delamain app itself is on screen; the bubble stays hidden then. */
     val appVisible = MutableStateFlow(false)

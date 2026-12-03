@@ -45,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
@@ -70,6 +71,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /**
  * Floating Del: a draggable mascot bubble drawn over other apps by the accessibility service.
@@ -91,16 +93,38 @@ class DelOverlay(private val service: AccessibilityService) {
         COLLAPSED_FLAGS,
         PixelFormat.TRANSLUCENT
     ).apply {
-        // Anchored to the bottom-right corner, in easy one-handed thumb reach. x/y count from the right/bottom.
-        gravity = Gravity.BOTTOM or Gravity.END
-        x = dp(12)
-        y = dp(110)
+        // Absolute positioning so Del can fly anywhere; "home" is the bottom-right thumb corner.
+        gravity = Gravity.TOP or Gravity.START
+        x = 0
+        y = 0
+    }
+
+    /** Del's resting spot (top-left of the bubble window). Updated when you drag it. */
+    private var homeX = -1
+    private var homeY = -1
+    private var flight: android.animation.ValueAnimator? = null
+    private val lean = mutableStateOf(0f)
+    /** Angle (degrees, 0 = right) from Del toward the spot it's about to touch; null when not pointing. */
+    private val pointAngle = mutableStateOf<Float?>(null)
+
+    private fun screenSize(): Pair<Int, Int> {
+        val b = runCatching { wm.currentWindowMetrics.bounds }.getOrNull()
+        val m = service.resources.displayMetrics
+        return (b?.width() ?: m.widthPixels) to (b?.height() ?: m.heightPixels)
+    }
+
+    private fun ensureHome(v: View) {
+        if (homeX >= 0) return
+        val (w, h) = screenSize()
+        homeX = (w - v.width.coerceAtLeast(dp(72)) - dp(12)).coerceAtLeast(0)
+        homeY = (h - v.height.coerceAtLeast(dp(72)) - dp(140)).coerceAtLeast(0)
     }
 
     private fun dp(v: Int): Int = (v * service.resources.displayMetrics.density).toInt()
 
     fun start() {
         owner.start()
+        watchFocus()
         scope.launch {
             combine(
                 OverlayBus.state,
@@ -120,7 +144,71 @@ class DelOverlay(private val service: AccessibilityService) {
         }
     }
 
+    private fun watchFocus() {
+        scope.launch {
+            OverlayBus.focus.collect { f ->
+                val v = view ?: return@collect
+                if (expanded.value) return@collect
+                ensureHome(v)
+                if (f == null) {
+                    pointAngle.value = null
+                    flyTo(homeX, homeY)
+                } else {
+                    val (x, y) = spotNear(f)
+                    // Point from where Del will land toward the target.
+                    val cx = x + v.width / 2f
+                    val cy = y + v.height / 2f
+                    pointAngle.value = if (f.kind == "launch") null
+                    else Math.toDegrees(kotlin.math.atan2((f.y - cy).toDouble(), (f.x - cx).toDouble())).toFloat()
+                    flyTo(x, y)
+                }
+            }
+        }
+        scope.launch {
+            OverlayBus.tapFx.collect { p -> showRipple(p) }
+        }
+    }
+
+    /** A short expanding ring where Del touched the screen. */
+    private fun showRipple(p: FocusPoint) {
+        val size = dp(84)
+        val lp = WindowManager.LayoutParams(
+            size, size,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = p.x - size / 2
+            y = p.y - size / 2
+        }
+        val ripple = ComposeView(service).apply {
+            setViewTreeLifecycleOwner(owner)
+            setViewTreeSavedStateRegistryOwner(owner)
+            setContent { Ripple(moodColor(OverlayBus.state.value.mood)) }
+        }
+        runCatching { wm.addView(ripple, lp) }.onSuccess {
+            ripple.postDelayed({ runCatching { wm.removeView(ripple) } }, 650)
+        }
+    }
+
+    @Composable
+    private fun Ripple(color: Color) {
+        val progress = remember { androidx.compose.animation.core.Animatable(0f) }
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            progress.animateTo(1f, androidx.compose.animation.core.tween(600))
+        }
+        androidx.compose.foundation.Canvas(modifier = Modifier.size(84.dp)) {
+            val p = progress.value
+            val r = size.minDimension / 2f
+            drawCircle(color.copy(alpha = (1f - p) * 0.9f), radius = r * (0.25f + 0.75f * p), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 6f * (1f - p) + 2f))
+            drawCircle(color.copy(alpha = (1f - p) * 0.35f), radius = r * 0.25f * (1f - p) + 4f)
+        }
+    }
+
     fun stop() {
+        flight?.cancel()
         hide()
         scope.cancel()
         owner.destroy()
@@ -133,7 +221,60 @@ class DelOverlay(private val service: AccessibilityService) {
             setViewTreeSavedStateRegistryOwner(owner)
             setContent { Bubble() }
         }
-        runCatching { wm.addView(composeView, params) }.onSuccess { view = composeView }
+        if (homeX < 0) {
+            val (w, h) = screenSize()
+            params.x = w - dp(84)
+            params.y = h - dp(212)
+        }
+        runCatching { wm.addView(composeView, params) }.onSuccess { v ->
+            view = composeView
+            composeView.post {
+                ensureHome(composeView)
+                if (OverlayBus.focus.value == null) flyTo(homeX, homeY)
+            }
+        }
+    }
+
+    /** Glides the bubble window to (x, y) with a bouncy overshoot, leaning into the motion. */
+    private fun flyTo(x: Int, y: Int, durationMs: Long = 520L) {
+        val v = view ?: return
+        flight?.cancel()
+        val startX = params.x
+        val startY = params.y
+        if (abs(startX - x) < 4 && abs(startY - y) < 4) return
+        val direction = (x - startX).toFloat()
+        flight = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            interpolator = android.view.animation.OvershootInterpolator(1.15f)
+            addUpdateListener { a ->
+                val f = a.animatedValue as Float
+                params.x = (startX + (x - startX) * f).toInt()
+                params.y = (startY + (y - startY) * f).toInt()
+                // Lean forward while moving, settle upright as it lands.
+                lean.value = (direction / dp(12)).coerceIn(-16f, 16f) * (1f - a.animatedFraction)
+                runCatching { wm.updateViewLayout(v, params) }
+            }
+            start()
+        }
+    }
+
+    /** Picks a spot near (but not covering) the target, preferring below-left/below-right, kept on screen. */
+    private fun spotNear(target: FocusPoint): Pair<Int, Int> {
+        val v = view ?: return homeX to homeY
+        val (w, h) = screenSize()
+        val bw = v.width.coerceAtLeast(dp(72))
+        val bh = v.height.coerceAtLeast(dp(72))
+        val gap = dp(64)
+        val toRight = target.x < w / 2
+        var x = if (toRight) target.x + gap else target.x - gap - bw
+        var y = if (target.y > h * 0.7f) target.y - gap - bh else target.y + gap
+        if (target.kind == "launch") {
+            x = (w - bw) / 2
+            y = (h * 0.42f).toInt()
+        }
+        x = x.coerceIn(dp(4), (w - bw - dp(4)).coerceAtLeast(dp(4)))
+        y = y.coerceIn(dp(40), (h - bh - dp(40)).coerceAtLeast(dp(40)))
+        return x to y
     }
 
     private fun hide() {
@@ -156,21 +297,22 @@ class DelOverlay(private val service: AccessibilityService) {
 
     private fun moveBy(dx: Float, dy: Float) {
         val v = view ?: return
-        val metrics = service.resources.displayMetrics
-        // Gravity is bottom-right, so dragging right/down means smaller x/y.
-        params.x = (params.x - dx.toInt()).coerceIn(0, (metrics.widthPixels - v.width).coerceAtLeast(0))
-        // Keep Del in the lower part of the screen, where a thumb can reach.
-        params.y = (params.y - dy.toInt()).coerceIn(dp(16), (metrics.heightPixels * 0.6f).toInt())
+        flight?.cancel()
+        val (w, h) = screenSize()
+        params.x = (params.x + dx.toInt()).coerceIn(0, (w - v.width).coerceAtLeast(0))
+        // Keep Del's home in the lower part of the screen, where a thumb can reach.
+        params.y = (params.y + dy.toInt()).coerceIn((h * 0.4f).toInt(), (h - v.height - dp(16)).coerceAtLeast(0))
         runCatching { wm.updateViewLayout(v, params) }
     }
 
-    /** After a drag, slide to whichever side edge is closer. */
+    /** After a drag, slide to whichever side edge is closer and make that the new home. */
     private fun snapToEdge() {
         val v = view ?: return
-        val width = service.resources.displayMetrics.widthPixels
-        val centerFromRight = params.x + v.width / 2
-        params.x = if (centerFromRight < width / 2) dp(12) else (width - v.width - dp(12)).coerceAtLeast(0)
-        runCatching { wm.updateViewLayout(v, params) }
+        val (w, _) = screenSize()
+        val center = params.x + v.width / 2
+        homeX = if (center < w / 2) dp(12) else (w - v.width - dp(12)).coerceAtLeast(0)
+        homeY = params.y
+        flyTo(homeX, homeY, 320L)
     }
 
     private fun openApp() {
@@ -211,16 +353,40 @@ class DelOverlay(private val service: AccessibilityService) {
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
+                val leanNow by lean
+                val angle by pointAngle
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(72.dp)
+                        .drawWithContent {
+                            drawContent()
+                            // A small glowing pointer on the rim, aimed at the spot Del is about to touch.
+                            angle?.let { deg ->
+                                val rad = Math.toRadians(deg.toDouble())
+                                val r = size.minDimension / 2f
+                                val c = center
+                                val tip = androidx.compose.ui.geometry.Offset(
+                                    (c.x + kotlin.math.cos(rad) * (r + 2f)).toFloat(),
+                                    (c.y + kotlin.math.sin(rad) * (r + 2f)).toFloat()
+                                )
+                                val back = r - 12f
+                                val side = Math.toRadians(16.0)
+                                val p = androidx.compose.ui.graphics.Path().apply {
+                                    moveTo(tip.x, tip.y)
+                                    lineTo((c.x + kotlin.math.cos(rad + side) * back).toFloat(), (c.y + kotlin.math.sin(rad + side) * back).toFloat())
+                                    lineTo((c.x + kotlin.math.cos(rad - side) * back).toFloat(), (c.y + kotlin.math.sin(rad - side) * back).toFloat())
+                                    close()
+                                }
+                                drawPath(p, tint)
+                            }
+                        }
                         .clip(CircleShape)
                         .background(Color(0xE60B1020))
                         .border(1.5.dp, tint.copy(alpha = 0.8f), CircleShape)
                         .clickable { setExpanded(true) }
                 ) {
-                    DelMascot(state = st.mood, emotion = st.emotion, audioAmplitude = st.amplitude, modifier = Modifier.size(66.dp))
+                    DelMascot(state = st.mood, emotion = st.emotion, audioAmplitude = st.amplitude, lean = leanNow, modifier = Modifier.size(66.dp))
                 }
             }
         } else {

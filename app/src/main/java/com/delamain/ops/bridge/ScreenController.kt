@@ -132,6 +132,36 @@ class ScreenController(private val service: DelamainAccessibilityService) {
         return sb.toString()
     }
 
+    /**
+     * Where on screen (real pixels) an action will land, so the floating Del can fly there first.
+     * Returns null when it can't tell.
+     */
+    fun targetFor(type: com.delamain.ops.data.ActionType, target: String): Pair<Int, Int>? = runCatching {
+        val metrics = service.resources.displayMetrics
+        when (type) {
+            com.delamain.ops.data.ActionType.UI_TAP_ELEMENT -> {
+                val id = target.toDoubleOrNull()?.toInt() ?: return@runCatching null
+                elements[id]?.bounds?.let { it.centerX() to it.centerY() }
+            }
+            com.delamain.ops.data.ActionType.UI_TAP_POINT, com.delamain.ops.data.ActionType.UI_SWIPE -> {
+                val v = target.split(',').mapNotNull { it.trim().toFloatOrNull() }
+                if (v.size >= 2) (v[0] * scale).toInt() to (v[1] * scale).toInt() else null
+            }
+            com.delamain.ops.data.ActionType.UI_SCROLL -> metrics.widthPixels / 2 to (metrics.heightPixels * 0.55f).toInt()
+            com.delamain.ops.data.ActionType.UI_TYPE_TEXT -> {
+                val root = service.rootInActiveWindow ?: return@runCatching null
+                val field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable } ?: firstEditable(root)
+                field?.let { f -> Rect().also { f.getBoundsInScreen(it) }.let { it.centerX() to it.centerY() } }
+            }
+            com.delamain.ops.data.ActionType.UI_TAP_TEXT -> {
+                val root = service.rootInActiveWindow ?: return@runCatching null
+                root.findAccessibilityNodeInfosByText(target)?.firstOrNull { it.isVisibleToUser }
+                    ?.let { n -> Rect().also { n.getBoundsInScreen(it) }.let { it.centerX() to it.centerY() } }
+            }
+            else -> null
+        }
+    }.getOrNull()
+
     // ---------------- Hands ----------------
 
     private fun guardForeground(): Result<Unit> {
