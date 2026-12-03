@@ -58,7 +58,7 @@ class DelamainOrchestrator(
                 tools = DelamainTools.definitions
             ).getOrElse { err ->
                 return TurnResult(
-                    replyText = (spoken + "⚠️ ${err.message}").joinToString("\n\n"),
+                    replyText = "⚠️ ${err.message}",
                     stepsTaken = step - 1,
                     actionSummary = summary()
                 )
@@ -70,7 +70,8 @@ class DelamainOrchestrator(
                 onProgress(clean)
             }
             if (turn.toolCalls.isEmpty()) {
-                return TurnResult(spoken.joinToString("\n\n").ifBlank { "Done." }, step, summary())
+                // The chat shows only the final result, once. Step lines were already shown/spoken live.
+                return TurnResult(finalReply(clean, spoken), step, summary())
             }
 
             conversation.add(ClaudeClient.assistantMessage(turn.rawAssistantContent))
@@ -88,8 +89,17 @@ class DelamainOrchestrator(
             conversation.add(ClaudeClient.toolResults(results, takeUserNotes()))
         }
 
-        spoken.add("I stopped after $MAX_STEPS steps so I don't run away with your phone. Tell me to continue if you want me to keep going.")
-        return TurnResult(spoken.joinToString("\n\n"), MAX_STEPS, summary())
+        return TurnResult("I paused after $MAX_STEPS steps. Say continue to keep going.", MAX_STEPS, summary())
+    }
+
+    /** The last thing Del said, with repeated sentences removed. Falls back to the latest step line. */
+    private fun finalReply(last: String, spoken: List<String>): String {
+        val text = last.ifBlank { spoken.lastOrNull().orEmpty() }.ifBlank { "Done." }
+        val seen = mutableSetOf<String>()
+        return text.split(Regex("(?<=[.!?])\\s+|\\n+"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && seen.add(it.lowercase().trimEnd('.', '!', '?')) }
+            .joinToString(" ")
     }
 
     /**
@@ -205,6 +215,7 @@ class DelamainOrchestrator(
         - Payments, purchases, banking, passwords, verification codes and security prompts: never do them. Tell the
           user it's theirs to handle and get everything else ready around it.
         - Everything else (opening apps, tapping, typing, searching, scrolling) just do it — there are no approval prompts.
+        - Never repeat yourself: don't restate a line you already said earlier in the task.
         - Final reply = the result in ONE short sentence, like a status: "Text sent to Ashley.", "Route's open in Maps.",
           "Grok made 4 flower images." No recap of steps, no reasoning, no offers of more help, no questions unless you
           truly need an answer to continue. Plain text.

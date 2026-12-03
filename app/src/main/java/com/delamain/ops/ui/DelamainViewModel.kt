@@ -456,7 +456,9 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             }
             if (voiceOn() && reply != "Stopped.") {
                 // Most of the reply was already spoken step by step; only say what's left (errors, draft note).
-                val unsaid = reply.split("\n\n").map { it.trim() }.filter { it.isNotBlank() && it !in narrated }
+                val unsaid = reply.split("\n\n").map { it.trim() }.filter { part ->
+                    part.isNotBlank() && narrated.none { n -> n == part || n.startsWith(part.take(30)) || part.startsWith(n.take(30)) }
+                }
                 val tail = buildList {
                     addAll(unsaid)
                     if (draftsText.isNotBlank()) add("I've put the draft below. Say send when it looks good, or tell me what to change.")
