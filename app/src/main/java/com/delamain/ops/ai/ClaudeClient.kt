@@ -66,6 +66,8 @@ class ClaudeClient {
             val body = buildJsonObject {
                 put("model", model)
                 put("max_tokens", maxTokens)
+                // Delamain edits older turns (to drop old screenshots), which signed thinking blocks forbid.
+                put("thinking", buildJsonObject { put("type", "disabled") })
                 // Cache the long, stable system prompt + tool list between steps to cut cost.
                 put("system", buildJsonArray {
                     add(buildJsonObject {
@@ -155,13 +157,18 @@ class ClaudeClient {
             put("role", "user")
             put("content", buildJsonArray {
                 results.forEach { r ->
+                    // The API only allows text in a result flagged is_error, so a failed action that still
+                    // carries a fresh screenshot is sent as a normal result whose text starts with "FAILED:".
+                    val sendImage = r.image != null
+                    val flagError = r.isError && !sendImage
+                    val text = if (r.isError && sendImage) "FAILED: ${r.output}" else r.output
                     add(buildJsonObject {
                         put("type", "tool_result")
                         put("tool_use_id", r.id)
                         put("content", buildJsonArray {
                             add(buildJsonObject {
                                 put("type", "text")
-                                put("text", r.output.ifBlank { "Done." })
+                                put("text", text.ifBlank { "Done." })
                             })
                             r.image?.let { img ->
                                 add(buildJsonObject {
@@ -174,7 +181,7 @@ class ClaudeClient {
                                 })
                             }
                         })
-                        if (r.isError) put("is_error", true)
+                        if (flagError) put("is_error", true)
                     })
                 }
             })

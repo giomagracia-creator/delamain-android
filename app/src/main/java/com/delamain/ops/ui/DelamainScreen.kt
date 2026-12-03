@@ -38,6 +38,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddPhotoAlternate
@@ -62,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -475,10 +477,27 @@ private fun ChatBubble(message: ChatMessage) {
                 )
                 Spacer(modifier = Modifier.height(3.dp))
             }
+            // Long-press to select text, or tap the copy icon to copy the whole message.
+            SelectionContainer {
+                Text(
+                    text = simpleMarkdown(message.content),
+                    color = Ice,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 21.sp)
+                )
+            }
+            val clipboard = LocalClipboardManager.current
+            var copied by remember { mutableStateOf(false) }
             Text(
-                text = simpleMarkdown(message.content),
-                color = Ice,
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 21.sp)
+                text = if (copied) "Copied ✓" else "Copy",
+                color = DelamainTextMuted,
+                fontSize = 11.sp,
+                modifier = Modifier
+                    .align(if (isUser) Alignment.End else Alignment.Start)
+                    .padding(top = 4.dp)
+                    .clickable {
+                        clipboard.setText(AnnotatedString(message.content))
+                        copied = true
+                    }
             )
             if (!isUser && message.actionSummary.isNotBlank()) {
                 var expanded by remember { mutableStateOf(false) }
@@ -633,6 +652,7 @@ private fun describeAction(evaluated: EvaluatedAction): String {
         ActionType.REPLY_NOTIFICATION -> "reply to ${a.target}"
         ActionType.PLACE_CALL -> "call ${a.target}"
         ActionType.OPEN_APP -> "open ${a.target}"
+        ActionType.OPEN_LINK -> "open ${a.target.take(50)}"
         ActionType.UI_TAP_TEXT -> "tap \"${a.target}\""
         ActionType.UI_TYPE_TEXT -> "type on screen"
         ActionType.UI_TAP_ELEMENT, ActionType.UI_TAP_POINT -> "tap on screen"

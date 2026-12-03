@@ -154,6 +154,12 @@ object DelamainTools {
         ) { ProposedAction(type = ActionType.OPEN_APP, target = it.str("app"), payload = it.str("type_text")) },
 
         ToolSpec(
+            "open_link", ActionType.OPEN_LINK,
+            "Open a link in the right app: https:// pages, geo:0,0?q=PLACE (Maps search), google.navigation:q=PLACE (directions), mailto:, sms: (draft only), tel: (dialer only), market://.",
+            listOf(Param("uri", "The full link or URI"))
+        ) { ProposedAction(type = ActionType.OPEN_LINK, target = it.str("uri")) },
+
+        ToolSpec(
             "tap_text", ActionType.UI_TAP_TEXT,
             "Tap the on-screen item whose visible text or description matches. Prefer tap_element when you have a number.",
             listOf(Param("text", "Visible text or accessibility label to tap"))

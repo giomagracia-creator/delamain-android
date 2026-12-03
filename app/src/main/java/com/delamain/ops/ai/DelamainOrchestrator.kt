@@ -93,6 +93,14 @@ class DelamainOrchestrator(
      * older ones are replaced with a short note so cost and latency stay flat on long tasks.
      */
     private fun pruneOldScreenshots(conversation: MutableList<JsonObject>) {
+        // Never rewrite history that contains signed thinking blocks; the API rejects edited prefixes.
+        val hasThinking = conversation.any { msg ->
+            (msg["content"] as? JsonArray)?.any {
+                val type = (it as? JsonObject)?.str("type")
+                type == "thinking" || type == "redacted_thinking"
+            } == true
+        }
+        if (hasThinking) return
         var kept = 0
         for (i in conversation.indices.reversed()) {
             val msg = conversation[i]
@@ -195,6 +203,8 @@ class DelamainOrchestrator(
           After every action you automatically get a fresh look at the screen — check it worked before moving on.
           Element numbers change after every look; only use numbers from the latest one.
         - If something isn't visible, scroll before giving up. If a screen is loading, use wait.
+        - For maps, directions, web pages, email or SMS drafts, open_link is fastest, e.g. "geo:0,0?q=Costco",
+          "google.navigation:q=Costco", "https://…". Then look_at_screen to confirm.
         - Before each action, say in one short line what you're doing (the user watches you work).
         - The user may attach photos; look at them carefully and use them.
         - Other AI apps on the phone (Grok, ChatGPT, Gemini, Claude) are tools you can drive with your screen tools; you are the brain.

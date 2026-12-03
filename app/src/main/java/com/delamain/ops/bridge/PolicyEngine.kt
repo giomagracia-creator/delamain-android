@@ -94,6 +94,7 @@ object PolicyEngine {
             ActionType.REPLY_NOTIFICATION,
             ActionType.PLACE_CALL,
             ActionType.OPEN_APP,
+            ActionType.OPEN_LINK,
             ActionType.TRIGGER_GROK_BOT,
             ActionType.DRIVE_GROK_APP,
             ActionType.INSTALL_PLAY_APP,

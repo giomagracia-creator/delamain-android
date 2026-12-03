@@ -154,37 +154,53 @@ class PhoneBridge(private val context: Context) {
     fun findInstalledPackage(appQuery: String): String? {
         val trimmed = appQuery.trim()
         if (trimmed.isBlank()) return null
+        val pm = context.packageManager
+        fun launchable(pkg: String) = pm.getLaunchIntentForPackage(pkg) != null
 
-        val knownPackages = mapOf(
-            "grok" to "ai.x.grok",
-            "x" to "com.twitter.android",
-            "claude" to "com.anthropic.claude",
-            "chatgpt" to "com.openai.chatgpt",
-            "deepseek" to "com.deepseek.chat",
-            "messages" to "com.google.android.apps.messaging",
-            "samsung messages" to "com.samsung.android.messaging",
-            "phone" to "com.samsung.android.dialer"
-        )
-        val lower = trimmed.lowercase()
-        val mapped = knownPackages[lower]
-        if (mapped != null && context.packageManager.getLaunchIntentForPackage(mapped) != null) {
-            return mapped
-        }
+        // Direct package id.
+        if (trimmed.contains(".") && !trimmed.contains(" ") && launchable(trimmed)) return trimmed
 
-        // Direct package check
-        if (trimmed.contains(".") && context.packageManager.getLaunchIntentForPackage(trimmed) != null) {
-            return trimmed
-        }
+        val query = normalizeAppName(trimmed)
+        KNOWN_APPS[query]?.firstOrNull { launchable(it) }?.let { return it }
 
-        // Match by installed app display label
+        // Score every launchable app by how well its label matches.
         return runCatching {
-            val pm = context.packageManager
-            val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
-            apps.firstOrNull { appInfo ->
-                val label = pm.getApplicationLabel(appInfo)?.toString()?.lowercase().orEmpty()
-                label == lower || label.contains(lower) || appInfo.packageName.lowercase() == lower
-            }?.packageName
+            val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            pm.queryIntentActivities(launcher, 0)
+                .map { it.activityInfo.packageName to normalizeAppName(it.loadLabel(pm).toString()) }
+                .distinctBy { it.first }
+                .mapNotNull { (pkg, label) ->
+                    val score = when {
+                        label == query -> 100
+                        query.length < 3 -> 0
+                        label.startsWith(query) || (label.length >= 3 && query.startsWith(label)) -> 80
+                        label.contains(query) || (label.length >= 4 && query.contains(label)) -> 60
+                        pkg.lowercase().contains(query.replace(" ", "")) -> 40
+                        else -> 0
+                    }
+                    if (score > 0 && label.isNotBlank()) Triple(pkg, label, score) else null
+                }
+                .maxWithOrNull(compareBy<Triple<String, String, Int>> { it.third }.thenBy { -it.second.length })
+                ?.first
         }.getOrNull()
+    }
+
+    private fun normalizeAppName(name: String): String =
+        name.lowercase()
+            .replace(Regex("^(google|samsung|microsoft|the|my)\\s+"), "")
+            .replace(Regex("\\s+app$"), "")
+            .trim()
+
+    /** Opens a link or map/search URI (https, geo, google.navigation, mailto, sms, tel, market) in the right app. */
+    fun openLink(uri: String): Result<String> = runCatching {
+        val parsed = Uri.parse(uri.trim())
+        val scheme = parsed.scheme?.lowercase().orEmpty()
+        require(scheme in setOf("http", "https", "geo", "google.navigation", "mailto", "sms", "smsto", "tel", "market")) {
+            "Only web, map, email, SMS-compose, dialer and Play links can be opened."
+        }
+        val intent = Intent(Intent.ACTION_VIEW, parsed).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+        "Opened $uri"
     }
 
     fun openApp(appQuery: String): Result<String> {
@@ -257,5 +273,36 @@ class PhoneBridge(private val context: Context) {
 
     private fun hasPermission(permission: String): Boolean {
         return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    companion object {
+        /** Common names → package ids (first installed one wins). Keys are normalized names. */
+        private val KNOWN_APPS = mapOf(
+            "grok" to listOf("ai.x.grok"),
+            "x" to listOf("com.twitter.android"), "twitter" to listOf("com.twitter.android"),
+            "claude" to listOf("com.anthropic.claude"),
+            "chatgpt" to listOf("com.openai.chatgpt"),
+            "gemini" to listOf("com.google.android.apps.bard"),
+            "deepseek" to listOf("com.deepseek.chat"),
+            "maps" to listOf("com.google.android.apps.maps"),
+            "gmail" to listOf("com.google.android.gm"),
+            "chrome" to listOf("com.android.chrome"),
+            "youtube" to listOf("com.google.android.youtube"),
+            "drive" to listOf("com.google.android.apps.docs"),
+            "messages" to listOf("com.samsung.android.messaging", "com.google.android.apps.messaging"),
+            "phone" to listOf("com.samsung.android.dialer", "com.google.android.dialer"),
+            "contacts" to listOf("com.samsung.android.app.contacts", "com.google.android.contacts"),
+            "camera" to listOf("com.sec.android.app.camera"),
+            "gallery" to listOf("com.sec.android.gallery3d"),
+            "calendar" to listOf("com.samsung.android.calendar", "com.google.android.calendar"),
+            "settings" to listOf("com.android.settings"),
+            "play store" to listOf("com.android.vending"),
+            "teams" to listOf("com.microsoft.teams"),
+            "outlook" to listOf("com.microsoft.office.outlook"),
+            "sharepoint" to listOf("com.microsoft.sharepoint"),
+            "onedrive" to listOf("com.microsoft.skydrive"),
+            "excel" to listOf("com.microsoft.office.excel"),
+            "word" to listOf("com.microsoft.office.word")
+        )
     }
 }

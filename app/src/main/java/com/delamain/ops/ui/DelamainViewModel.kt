@@ -352,6 +352,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                 append = action.target.contains("append"),
                 pressEnter = action.target.contains("enter")
             ).getOrThrow()
+            ActionType.OPEN_LINK -> bridge.openLink(action.target).getOrThrow()
             ActionType.LOOK_AT_SCREEN -> {
                 accessibility()
                 "Here's the screen."
@@ -428,7 +429,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
         /** Actions after which Claude automatically gets a fresh screenshot. */
         private val LOOK_AFTER = setOf(
-            ActionType.LOOK_AT_SCREEN, ActionType.OPEN_APP, ActionType.UI_TAP_TEXT, ActionType.UI_TYPE_TEXT,
+            ActionType.LOOK_AT_SCREEN, ActionType.OPEN_APP, ActionType.OPEN_LINK, ActionType.UI_TAP_TEXT, ActionType.UI_TYPE_TEXT,
             ActionType.UI_TAP_ELEMENT, ActionType.UI_TAP_POINT, ActionType.UI_SWIPE, ActionType.UI_SCROLL,
             ActionType.UI_PRESS_BUTTON, ActionType.UI_WAIT
         )
