@@ -79,7 +79,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     /** Set when the user taps "Approve task": screen actions in the current task run without asking again. */
     @Volatile private var taskApproved = false
 
-    private val voiceController = VoiceController(
+    private val voiceController: VoiceController = VoiceController(
         context = application,
         voiceStyle = { vault.voiceStyle },
         onRmsChanged = { amp -> _uiState.update { it.copy(audioAmplitude = amp) } },
