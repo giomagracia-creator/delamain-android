@@ -495,6 +495,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                 pressEnter = action.target.contains("enter")
             ).getOrThrow()
             ActionType.OPEN_LINK -> bridge.openLink(action.target).getOrThrow()
+            ActionType.DRAFT_MESSAGE -> "Draft recorded."
             ActionType.LOOK_AT_SCREEN -> {
                 accessibility()
                 "Here's the screen."
