@@ -73,6 +73,14 @@ class DelamainDatabase(context: Context) :
         return writableDatabase.insert("memory_notes", null, values)
     }
 
+    fun updateMemory(id: Long, content: String) {
+        val values = ContentValues().apply {
+            put("content", content.trim())
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.update("memory_notes", values, "id = ?", arrayOf(id.toString()))
+    }
+
     fun deleteMemory(id: Long) {
         writableDatabase.delete("memory_notes", "id = ?", arrayOf(id.toString()))
     }

@@ -2,6 +2,7 @@ package com.delamain.ops.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -48,8 +49,12 @@ fun MemoryAndLogsScreen(
     state: DelamainUiState,
     onAddMemory: (String, String) -> Unit,
     onDeleteMemory: (Long) -> Unit,
+    onResolveIssue: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val lessons = state.memories.filter { it.category == "lesson" }
+    val issues = state.memories.filter { it.category == "issue" }
     var newFact by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("project") }
 
@@ -62,13 +67,73 @@ fun MemoryAndLogsScreen(
     ) {
         item {
             Text(
+                text = "IMPROVEMENTS",
+                color = DelamainCyan,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Del saves a lesson whenever you correct him or say you don't like something, and reads them before every reply. Issues are pain points he logged.",
+                color = DelamainTextMuted,
+                style = MaterialTheme.typography.bodySmall
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text("Lessons (${lessons.size})", color = DelamainTextPrimary, fontWeight = FontWeight.SemiBold)
+            if (lessons.isEmpty()) Text("None yet. Tell Del what you don't like and he'll learn it.", color = DelamainTextMuted, style = MaterialTheme.typography.bodySmall)
+            lessons.forEach { note ->
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                    Text("• ${note.content}", color = DelamainTextPrimary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Text("✕", color = DelamainTextMuted, modifier = Modifier.clickable { onDeleteMemory(note.id) }.padding(8.dp))
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text("Issue log (${issues.count { !it.content.startsWith("✅") }} open)", color = DelamainTextPrimary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (issues.isNotEmpty() || lessons.isNotEmpty()) {
+                    Text(
+                        "Copy all",
+                        color = DelamainCyan,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier
+                            .clickable {
+                                val text = buildString {
+                                    appendLine("Delamain feedback log")
+                                    appendLine("Lessons:")
+                                    lessons.forEach { appendLine("- ${it.content}") }
+                                    appendLine("Issues:")
+                                    issues.forEach { appendLine("- ${it.content}") }
+                                }
+                                clipboard.setText(androidx.compose.ui.text.AnnotatedString(text))
+                            }
+                            .padding(6.dp)
+                    )
+                }
+            }
+            if (issues.isEmpty()) Text("No issues logged.", color = DelamainTextMuted, style = MaterialTheme.typography.bodySmall)
+            issues.forEach { note ->
+                val fixed = note.content.startsWith("✅")
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                    Text(
+                        note.content,
+                        color = if (fixed) DelamainTextMuted else DelamainAmber,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!fixed) Text("Fixed", color = DelamainCyan, style = MaterialTheme.typography.labelSmall, modifier = Modifier.clickable { onResolveIssue(note.id) }.padding(8.dp))
+                    Text("✕", color = DelamainTextMuted, modifier = Modifier.clickable { onDeleteMemory(note.id) }.padding(8.dp))
+                }
+            }
+        }
+
+        item {
+            Text(
                 text = "SHARED PERSISTENT MEMORY",
                 color = DelamainCyan,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "Injected automatically into Claude, Grok, ChatGPT, and DeepSeek so you never repeat yourself.",
+                text = "Facts Del remembers about you and your projects.",
                 color = DelamainTextMuted,
                 style = MaterialTheme.typography.bodySmall
             )
@@ -99,7 +164,7 @@ fun MemoryAndLogsScreen(
             }
         }
 
-        items(state.memories, key = { "mem_${it.id}" }) { note ->
+        items(state.memories.filter { it.category != "lesson" && it.category != "issue" }, key = { "mem_${it.id}" }) { note ->
             Card(
                 colors = CardDefaults.cardColors(containerColor = ObsidianCard),
                 border = BorderStroke(1.dp, DelamainCyan.copy(alpha = 0.25f)),

@@ -67,7 +67,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     private val _uiState = MutableStateFlow(
         DelamainUiState(
             messages = emptyList(),
-            memories = db.getMemories(),
+            memories = db.getMemories(limit = 200),
             incomingEvents = db.getRecentIncomingEvents(),
             auditLog = db.getAuditLog()
         )
@@ -746,6 +746,21 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             ).getOrThrow()
             ActionType.OPEN_LINK -> bridge.openLink(action.target).getOrThrow()
             ActionType.DRAFT_MESSAGE -> "Draft recorded."
+            ActionType.LOG_FEEDBACK -> {
+                val kind = if (action.target.lowercase().startsWith("issue")) "issue" else "lesson"
+                val text = action.payload.trim().take(240)
+                require(text.isNotBlank()) { "Nothing to log." }
+                val norm = text.lowercase().filter { it.isLetterOrDigit() }
+                val exists = db.getMemories(limit = 200).any { m ->
+                    m.category == kind && m.content.lowercase().filter { it.isLetterOrDigit() }.let { it == norm || it.endsWith(norm) }
+                }
+                if (exists) "Already noted." else {
+                    val stamp = java.text.SimpleDateFormat("MMM d", java.util.Locale.US).format(java.util.Date())
+                    val app = DelamainAccessibilityService.latestScreenPackage.substringAfterLast('.').takeIf { it.isNotBlank() && it != "BLOCKED_SENSITIVE_APP" }
+                    db.addMemory(kind, if (kind == "issue") "[$stamp${app?.let { " · $it" } ?: ""}] $text" else text)
+                    if (kind == "issue") "Issue logged." else "Lesson saved; I'll follow it from now on."
+                }
+            }
             ActionType.READ_NOTIFICATIONS -> {
                 val events = db.getRecentIncomingEvents(limit = 10)
                 if (events.isEmpty()) "No recent notifications (or notification access is off)."
@@ -805,6 +820,13 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         refreshLocalStores()
     }
 
+    /** Marks a logged issue as fixed (kept in the log, no longer shown to Del as open). */
+    fun resolveIssue(id: Long) {
+        val note = db.getMemories(limit = 200).firstOrNull { it.id == id } ?: return
+        if (!note.content.startsWith("✅")) db.updateMemory(id, "✅ ${note.content}")
+        refreshLocalStores()
+    }
+
     fun deleteMemory(id: Long) {
         db.deleteMemory(id)
         refreshLocalStores()
@@ -828,7 +850,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     fun refreshLocalStores() {
         _uiState.update {
             it.copy(
-                memories = db.getMemories(),
+                memories = db.getMemories(limit = 200),
                 incomingEvents = db.getRecentIncomingEvents(),
                 auditLog = db.getAuditLog()
             )
@@ -889,7 +911,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         /** Behind-the-scenes actions that don't need to wait for Del to finish talking. */
         private val QUIET_ACTIONS = setOf(
             ActionType.SAVE_MEMORY, ActionType.READ_APP_SKILL, ActionType.SAVE_APP_SKILL,
-            ActionType.DRAFT_MESSAGE, ActionType.READ_NOTIFICATIONS
+            ActionType.DRAFT_MESSAGE, ActionType.READ_NOTIFICATIONS, ActionType.LOG_FEEDBACK
         )
 
         /** Actions after which Claude automatically gets a fresh screenshot. */

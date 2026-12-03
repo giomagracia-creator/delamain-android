@@ -46,6 +46,7 @@ enum class ActionType {
     DRAFT_MESSAGE,
     READ_APP_SKILL,
     READ_NOTIFICATIONS,
+    LOG_FEEDBACK,
     SAVE_APP_SKILL,
     UI_TAP_ELEMENT,
     UI_TAP_POINT,

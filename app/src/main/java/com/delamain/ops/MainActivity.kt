@@ -150,6 +150,7 @@ class MainActivity : ComponentActivity() {
                             state = state,
                             onAddMemory = vm::addManualMemory,
                             onDeleteMemory = vm::deleteMemory,
+                            onResolveIssue = vm::resolveIssue,
                             modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding).imePadding()
                         )
                         2 -> SettingsScreen(

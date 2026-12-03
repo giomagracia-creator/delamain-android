@@ -121,6 +121,15 @@ object DelamainTools {
         ) { ProposedAction(type = ActionType.READ_CALL_LOG, target = "calls") },
 
         ToolSpec(
+            "log_feedback", ActionType.LOG_FEEDBACK,
+            "Learn from the user. kind=lesson: a short rule for how to work with them next time (e.g. \"Reply in one line.\"). kind=issue: a pain point or bug they hit (what went wrong, where).",
+            listOf(
+                Param("kind", "lesson or issue"),
+                Param("text", "One short sentence")
+            )
+        ) { ProposedAction(type = ActionType.LOG_FEEDBACK, target = it.str("kind"), payload = it.str("text")) },
+
+        ToolSpec(
             "read_app_skill", ActionType.READ_APP_SKILL,
             "Read your playbook for an app (where things are, how to do common jobs). It's also added automatically when you open the app.",
             listOf(Param("app", "App name or package, e.g. Grok"))

@@ -152,10 +152,22 @@ class DelamainOrchestrator(
     private fun aboutMessages(text: String): Boolean = MESSAGE_TOPIC.containsMatchIn(text)
 
     private fun buildSharedContext(recentPhoneDigest: String, includeNotifications: Boolean): String {
-        val memories = db.getMemories(limit = 30)
+        val all = db.getMemories(limit = 200)
+        val lessons = all.filter { it.category == "lesson" }.take(25)
+        val openIssues = all.filter { it.category == "issue" && !it.content.startsWith("✅") }.take(10)
+        val memories = all.filter { it.category != "lesson" && it.category != "issue" }.take(30)
         // Notification contents (other people's messages) only go to Claude when the request is about them.
         val incoming = if (includeNotifications) db.getRecentIncomingEvents(limit = 8) else emptyList()
         return buildString {
+            appendLine("=== HOW THE USER WANTS YOU TO WORK (learned from them; always follow) ===")
+            if (lessons.isEmpty()) appendLine("(no lessons yet)")
+            lessons.forEach { appendLine("- ${it.content}") }
+            if (openIssues.isNotEmpty()) {
+                appendLine()
+                appendLine("=== OPEN ISSUES THE USER HAS HIT (avoid repeating them) ===")
+                openIssues.forEach { appendLine("- ${it.content}") }
+            }
+            appendLine()
             appendLine("=== WHAT YOU REMEMBER ABOUT THE USER ===")
             if (memories.isEmpty()) appendLine("(nothing saved yet)")
             memories.forEach { appendLine("[${it.category.uppercase()}] ${it.content}") }
@@ -216,6 +228,9 @@ class DelamainOrchestrator(
           user it's theirs to handle and get everything else ready around it.
         - Everything else (opening apps, tapping, typing, searching, scrolling) just do it — there are no approval prompts.
         - Never repeat yourself: don't restate a line you already said earlier in the task.
+        - Keep improving: when the user corrects you, complains, or says they don't like something ("too long",
+          "stop doing X", "that's wrong", "I prefer…"), call log_feedback once: kind=lesson with a short rule for next
+          time, and kind=issue if something broke or failed them. Don't log the same lesson twice. Then carry on.
         - Final reply = the result in ONE short sentence, like a status: "Text sent to Ashley.", "Route's open in Maps.",
           "Grok made 4 flower images." No recap of steps, no reasoning, no offers of more help, no questions unless you
           truly need an answer to continue. Plain text.
