@@ -88,20 +88,40 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         },
         onSpeakingStateChanged = { speaking ->
             _uiState.update { it.copy(avatarState = if (speaking) DelamainAvatarState.SPEAKING else restingAvatar(it)) }
+            if (speaking) startBargeInListening()
             if (!speaking) {
+                // Del finished on his own: swap the background ear for normal listening (unless you're mid-interruption).
+                if (_uiState.value.liveConversation && voiceController.isQuietListening && !bargingIn) {
+                    voiceController.stopListening()
+                }
                 continueLiveConversation()
                 continueWakeListening()
             }
         },
         onPartialTranscript = { partial ->
+            // Barge-in: real words from you (not Del's own voice) cut him off mid-sentence.
+            if (voiceController.speakingNow && partial.trim().split(Regex("\\s+")).size >= 2 && !isEcho(partial)) {
+                bargingIn = true
+                voiceController.stopSpeaking()
+            }
             // While waiting for "Hey Del" during a task, only show what's heard once the wake word is in it.
             if (!wakeMode() || awaitingCommand || WAKE_WORD.containsMatchIn(partial)) {
                 _uiState.update { it.copy(partialTranscript = partial.take(200)) }
             }
         },
         onFinalTranscript = { finalText ->
+            bargingIn = false
             _uiState.update { it.copy(partialTranscript = "") }
-            if (wakeMode()) {
+            if (isEcho(finalText)) {
+                // That was Del hearing himself; keep listening.
+                startBargeInListening()
+                continueLiveConversation()
+                continueWakeListening()
+            } else if (_uiState.value.liveConversation && voiceController.isQuietListeningResult) {
+                // Spoken over Del in live chat: treat it as a normal turn (or a mid-task note).
+                silentTurns = 0
+                sendUserPrompt(finalText)
+            } else if (wakeMode()) {
                 handleWakeTranscript(finalText)
             } else {
                 silentTurns = 0
@@ -145,6 +165,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                     is com.delamain.ops.bridge.OverlayCommand.SendText -> sendUserPrompt(cmd.text)
                     com.delamain.ops.bridge.OverlayCommand.ToggleMic -> toggleVoiceInput()
                     com.delamain.ops.bridge.OverlayCommand.StopTask -> stopTask()
+                    com.delamain.ops.bridge.OverlayCommand.Hush -> voiceController.stopSpeaking()
                 }
             }
         }
@@ -181,6 +202,36 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     // --- Input ---
 
     @Volatile private var silentTurns = 0
+    @Volatile private var bargingIn = false
+
+    /** Del only says the first sentence out loud; the rest stays in the chat. */
+    private fun spokenPart(text: String, isFinal: Boolean = false): String {
+        val clean = text.trim()
+        val first = clean.split(Regex("(?<=[.!?])\\s+")).firstOrNull().orEmpty().take(140)
+        val more = clean.length > first.length + 20
+        return if (isFinal && more) "$first The rest is in the chat." else first
+    }
+
+    /** In live chat, keep a quiet ear open while Del talks so you can interrupt him. */
+    private fun startBargeInListening() {
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(250)
+            if (_uiState.value.liveConversation && voiceController.speakingNow && !voiceController.listeningNow) {
+                voiceController.startListening(quiet = true)
+            }
+        }
+    }
+
+    /** True when what the mic heard is mostly Del's own recent words coming out of the speaker. */
+    private fun isEcho(heard: String): Boolean {
+        val words = heard.lowercase().split(Regex("[^a-z0-9']+")).filter { it.length > 1 }
+        if (words.isEmpty()) return false
+        val spoken = voiceController.recentSpoken.joinToString(" ").lowercase()
+            .split(Regex("[^a-z0-9']+")).filter { it.length > 1 }.toSet()
+        if (spoken.isEmpty()) return false
+        val overlap = words.count { it in spoken }.toFloat() / words.size
+        return overlap >= 0.6f
+    }
 
     /**
      * The mic starts a live conversation: Del listens, answers (out loud), then listens again,
@@ -368,7 +419,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                         // Talk while working: each step's line is spoken as it arrives; actions don't wait for it.
                         if (voiceOn()) {
                             narrated.add(line.trim())
-                            voiceController.say(line, detectEmotion(text, line, failed = false))
+                            voiceController.say(spokenPart(line), detectEmotion(text, line, failed = false))
                         }
                     }
                 )
@@ -410,7 +461,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                     addAll(unsaid)
                     if (draftsText.isNotBlank()) add("I've put the draft below. Say send when it looks good, or tell me what to change.")
                 }.joinToString(" ")
-                if (tail.isNotBlank()) voiceController.say(tail, _uiState.value.emotion)
+                if (tail.isNotBlank()) voiceController.say(spokenPart(tail), _uiState.value.emotion)
                 else if (!voiceController.speakingNow) continueLiveConversation()
             } else {
                 continueLiveConversation()

@@ -330,6 +330,12 @@ class DelOverlay(private val service: AccessibilityService) {
     }
 
     private fun onTapDel() {
+        if (OverlayBus.state.value.mood == DelamainAvatarState.SPEAKING) {
+            // Tapping Del while he talks = "shh".
+            OverlayBus.commands.tryEmit(OverlayCommand.Hush)
+            react(HUSH_LINES.random(), DelEmotion.SURPRISED, 1800)
+            return
+        }
         react(TAP_LINES.random(), listOf(DelEmotion.LOVE, DelEmotion.HAPPY, DelEmotion.EXCITED).random())
         // A happy little hop.
         val (x, y) = bodyParams.x to bodyParams.y
@@ -749,6 +755,7 @@ class DelOverlay(private val service: AccessibilityService) {
             "Beep? Beep beep!",
             "*happy robot noises*"
         )
+        private val HUSH_LINES = listOf("Oops, zipping it!", "Shh, got it.", "Okay, quiet mode.", "Mm-hm, listening.")
         private val PUSH_LINES = listOf(
             "Okay okay, I'll hang out here!",
             "New spot unlocked!",

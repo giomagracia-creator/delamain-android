@@ -27,6 +27,8 @@ sealed interface OverlayCommand {
     data class SendText(val text: String) : OverlayCommand
     data object ToggleMic : OverlayCommand
     data object StopTask : OverlayCommand
+    /** Stop talking right now. */
+    data object Hush : OverlayCommand
 }
 
 /**

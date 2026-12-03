@@ -181,6 +181,7 @@ fun DelamainOpsScreen(
             }
 
             // The mascot.
+            // Tap Del to make him stop talking.
             DelMascot(
                 state = mood,
                 emotion = state.emotion,
@@ -188,6 +189,10 @@ fun DelamainOpsScreen(
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
                     .size(mascotSize)
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null
+                    ) { if (mood == DelamainAvatarState.SPEAKING) onStopSpeaking() }
             )
 
             // What Del is doing right now, with a Stop button.

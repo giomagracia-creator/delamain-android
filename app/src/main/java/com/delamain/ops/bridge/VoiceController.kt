@@ -149,6 +149,7 @@ class VoiceController(
                     }
 
                     override fun onResults(results: Bundle?) {
+                        lastResultQuiet = quietListening
                         listeningNow = false
                         onListeningStateChanged(false)
                         emitLevel(0f)
@@ -263,11 +264,25 @@ class VoiceController(
         }
     }
 
+    /** What Del said most recently, so the mic can tell his own voice (echo) from yours. */
+    val recentSpoken: List<String> get() = synchronized(spokenLog) { spokenLog.toList() }
+    private val spokenLog = ArrayDeque<String>()
+
+    val isQuietListening: Boolean get() = listeningNow && quietListening
+
+    /** Whether the latest final transcript came from background (quiet) listening. */
+    @Volatile private var lastResultQuiet = false
+    val isQuietListeningResult: Boolean get() = lastResultQuiet
+
     private fun speakNow(text: String, emotion: com.delamain.ops.data.DelEmotion) {
         val clean = speechText(text)
         if (clean.isBlank()) {
             speakNext()
             return
+        }
+        synchronized(spokenLog) {
+            spokenLog.addLast(clean)
+            while (spokenLog.size > 4) spokenLog.removeFirst()
         }
         currentEmotion = emotion
 
