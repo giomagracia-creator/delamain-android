@@ -110,7 +110,8 @@ class DelamainDatabase(context: Context) :
             put("role", message.role)
             put("content", message.content)
             // The legacy "active_cores" column now stores the attachment count (no schema migration needed).
-            put("active_cores", if (message.attachmentCount > 0) "attachments=${message.attachmentCount}" else "")
+            // Line 1: attachment count; remaining lines: the action summary.
+            put("active_cores", "attachments=${message.attachmentCount}\n${message.actionSummary}")
             put("timestamp", message.timestamp)
         }
         return writableDatabase.insert("chat_messages", null, values)
@@ -130,13 +131,16 @@ class DelamainDatabase(context: Context) :
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 val legacyRaw = cursor.getString(cursor.getColumnIndexOrThrow("active_cores")).orEmpty()
-                val attachments = legacyRaw.removePrefix("attachments=").toIntOrNull() ?: 0
+                val firstLine = legacyRaw.substringBefore('\n')
+                val attachments = firstLine.removePrefix("attachments=").toIntOrNull() ?: 0
+                val actions = if (legacyRaw.contains('\n')) legacyRaw.substringAfter('\n') else ""
                 list.add(
                     ChatMessage(
                         id = cursor.getLong(cursor.getColumnIndexOrThrow("id")),
                         role = cursor.getString(cursor.getColumnIndexOrThrow("role")),
                         content = cursor.getString(cursor.getColumnIndexOrThrow("content")),
                         attachmentCount = attachments,
+                        actionSummary = actions,
                         timestamp = cursor.getLong(cursor.getColumnIndexOrThrow("timestamp"))
                     )
                 )

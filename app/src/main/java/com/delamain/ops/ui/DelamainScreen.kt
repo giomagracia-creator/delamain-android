@@ -56,14 +56,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -218,6 +224,44 @@ fun DelamainOpsScreen(
                             Text("Stop", color = DelamainAmber, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
+                }
+            }
+
+            // One-tap fix when Del can't see or touch the screen.
+            val context = LocalContext.current
+            val screenAccess by produceState(com.delamain.ops.bridge.BridgeStatus.Level.ON) {
+                while (true) {
+                    value = com.delamain.ops.bridge.BridgeStatus.accessibility(context)
+                    kotlinx.coroutines.delay(1500)
+                }
+            }
+            AnimatedVisibility(visible = screenAccess != com.delamain.ops.bridge.BridgeStatus.Level.ON && !keyboardOpen) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(DelamainAmber.copy(alpha = 0.12f))
+                        .border(1.dp, DelamainAmber.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                        .clickable {
+                            context.startActivity(
+                                android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = if (screenAccess == com.delamain.ops.bridge.BridgeStatus.Level.STUCK)
+                            "Screen control is on but stuck. Tap, then switch Delamain Ops off and on."
+                        else
+                            "Del can't see or touch your screen yet. Tap → Installed apps → Delamain Ops → On.",
+                        color = Ice,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text("Fix", color = DelamainAmber, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
             }
 
@@ -432,11 +476,54 @@ private fun ChatBubble(message: ChatMessage) {
                 Spacer(modifier = Modifier.height(3.dp))
             }
             Text(
-                text = message.content,
+                text = simpleMarkdown(message.content),
                 color = Ice,
                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 21.sp)
             )
+            if (!isUser && message.actionSummary.isNotBlank()) {
+                var expanded by remember { mutableStateOf(false) }
+                val lines = message.actionSummary.lines().filter { it.isNotBlank() }
+                val failed = lines.count { it.startsWith("✗") }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = if (expanded) lines.joinToString("\n") else
+                        "⚙ ${lines.size} action${if (lines.size == 1) "" else "s"}" + (if (failed > 0) " · $failed failed" else "") + "  ›",
+                    color = if (failed > 0) DelamainAmber else DelamainTextMuted,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    modifier = Modifier.clickable { expanded = !expanded }
+                )
+            }
         }
+    }
+}
+
+/** Renders the little markdown Claude uses: **bold**, "- " / "* " bullets, and "#" headings as bold lines. */
+private fun simpleMarkdown(raw: String): AnnotatedString = buildAnnotatedString {
+    raw.lines().forEachIndexed { index, original ->
+        if (index > 0) append('\n')
+        var line = original
+        var headingLine = false
+        when {
+            line.trimStart().startsWith("#") -> {
+                line = line.trimStart().trimStart('#').trimStart()
+                headingLine = true
+            }
+            line.trimStart().startsWith("- ") || line.trimStart().startsWith("* ") -> {
+                line = "•  " + line.trimStart().substring(2)
+            }
+        }
+        if (headingLine) pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold))
+        val parts = line.split("**")
+        parts.forEachIndexed { i, part ->
+            // Odd parts sit between ** pairs; an unmatched trailing ** is left as plain text.
+            if (i % 2 == 1 && (parts.size % 2 == 1 || i < parts.lastIndex)) {
+                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(part) }
+            } else {
+                append(part)
+            }
+        }
+        if (headingLine) pop()
     }
 }
 

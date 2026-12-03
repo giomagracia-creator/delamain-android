@@ -31,6 +31,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,6 +49,7 @@ import com.delamain.ops.data.SecureVault
 import com.delamain.ops.ui.theme.DelamainAmber
 import com.delamain.ops.ui.theme.DelamainCyan
 import com.delamain.ops.ui.theme.DelamainEmerald
+import com.delamain.ops.ui.theme.DelamainAlertRed
 import com.delamain.ops.ui.theme.DelamainTextMuted
 import com.delamain.ops.ui.theme.DelamainTextPrimary
 import com.delamain.ops.ui.theme.ObsidianBg
@@ -215,8 +218,13 @@ fun SettingsScreen(
 
         item {
             SectionCard(title = "GALAXY S25 ULTRA BRIDGE SETUP") {
-                StatusLine("Notification / RCS Bridge", DelamainNotificationListener.isConnected)
-                StatusLine("Accessibility (Touch, Grok & Play Store)", DelamainAccessibilityService.isConnected)
+                // Re-check every second so the status updates the moment you come back from Settings.
+                val liveTick by produceState(0) { while (true) { kotlinx.coroutines.delay(1000); value++ } }
+                key(liveTick) {
+                    LiveStatusLine("SMS & calls (step 1)", com.delamain.ops.bridge.BridgeStatus.smsAndCalls(context))
+                    LiveStatusLine("Notifications & replies (step 2)", com.delamain.ops.bridge.BridgeStatus.notifications(context))
+                    LiveStatusLine("Screen control (step 3)", com.delamain.ops.bridge.BridgeStatus.accessibility(context))
+                }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = "Greyed-out switch in step 2 or 3? Android restricts sideloaded apps. Open step 4 (App info), tap ⋮ in the top corner → Allow restricted settings, then try again.",
@@ -330,6 +338,24 @@ private fun SecretKeyField(label: String, value: String, onChange: (String) -> U
             .fillMaxWidth()
             .padding(vertical = 3.dp)
     )
+}
+
+@Composable
+private fun LiveStatusLine(label: String, level: com.delamain.ops.bridge.BridgeStatus.Level) {
+    val (text, color) = when (level) {
+        com.delamain.ops.bridge.BridgeStatus.Level.ON -> "ON" to DelamainEmerald
+        com.delamain.ops.bridge.BridgeStatus.Level.STUCK -> "STUCK · switch off & on" to DelamainAmber
+        com.delamain.ops.bridge.BridgeStatus.Level.OFF -> "OFF" to DelamainAlertRed
+    }
+    Row(
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp)
+    ) {
+        Text(label, color = DelamainTextPrimary, style = MaterialTheme.typography.bodySmall)
+        Text(text, color = color, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+    }
 }
 
 @Composable

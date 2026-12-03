@@ -152,6 +152,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         }
 
         currentTask = viewModelScope.launch(Dispatchers.IO) {
+            var actions = ""
             val reply = try {
                 val images = attachmentUris.mapNotNull { ImageLoader.load(app, it) }
                 val result = orchestrator.processUserTurn(
@@ -161,6 +162,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                     handler = ActionHandler { action -> handleAction(action) },
                     onProgress = { line -> _uiState.update { it.copy(liveStep = line.lineSequence().firstOrNull()?.take(140)) } }
                 )
+                actions = result.actionSummary
                 result.replyText
             } catch (e: CancellationException) {
                 "Stopped."
@@ -168,7 +170,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                 "⚠️ Something went wrong: ${e.message}"
             }
 
-            val replyMsg = ChatMessage(role = "delamain", content = reply)
+            val replyMsg = ChatMessage(role = "delamain", content = reply, actionSummary = actions)
             db.saveChatMessage(replyMsg)
             refreshLocalStores()
             val failed = reply.startsWith("⚠️") || reply == "Stopped."

@@ -73,6 +73,8 @@ data class ChatMessage(
     val content: String,
     /** Number of photos the user attached to this message (images themselves are not persisted). */
     val attachmentCount: Int = 0,
+    /** Short record of the tools Del used to produce this reply (shown small, and fed back to Claude). */
+    val actionSummary: String = "",
     val timestamp: Long = System.currentTimeMillis()
 )
 
