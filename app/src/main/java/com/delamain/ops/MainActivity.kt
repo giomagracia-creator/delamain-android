@@ -186,6 +186,9 @@ class MainActivity : ComponentActivity() {
                             earsReady = state.earsReady,
                             earsProgress = state.earsProgress,
                             onDownloadEars = vm::downloadEars,
+                            accurateReady = state.accurateReady,
+                            accurateProgress = state.accurateProgress,
+                            onDownloadAccurate = vm::downloadAccurate,
                             modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding).imePadding()
                         )
                     }

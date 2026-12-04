@@ -14,8 +14,8 @@ android {
         minSdk = 29
         ndk { abiFilters += listOf("arm64-v8a") }
         targetSdk = 35
-        versionCode = 28
-        versionName = "3.1.0-beta1"
+        versionCode = 29
+        versionName = "3.2.0-beta1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -84,6 +84,8 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // On-device speech (sherpa-onnx, Apache-2.0). Downloaded by CI into app/libs; never committed.
     implementation(files("libs/sherpa-onnx-2.0.3.aar"))
+    // Animated emoji pops (Lottie, Apache-2.0).
+    implementation("com.airbnb.android:lottie-compose:6.4.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")

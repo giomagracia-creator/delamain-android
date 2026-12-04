@@ -11,6 +11,10 @@ import android.media.audiofx.NoiseSuppressor
 import com.k2fsa.sherpa.onnx.EndpointConfig
 import com.k2fsa.sherpa.onnx.EndpointRule
 import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineRecognizer
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
 import com.k2fsa.sherpa.onnx.OnlineRecognizer
 import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
@@ -52,22 +56,69 @@ class ConversationEngine(
     private var thread: Thread? = null
     private var vad: Vad? = null
     private var recognizer: OnlineRecognizer? = null
+    /** Second pass: NVIDIA Parakeet (much more accurate) re-reads each finished sentence when downloaded. */
+    @Volatile private var accurate: OfflineRecognizer? = null
+    private val secondPass = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     val isRunning: Boolean get() = running
 
     /** True once the speech models are on the phone. */
     fun modelsReady(): Boolean = MODEL_FILES.all { File(modelDir, it.first).let { f -> f.exists() && f.length() > 0 } }
 
+    /** True once the high-accuracy model is on the phone. */
+    fun accurateReady(): Boolean = ACCURATE_FILES.all { File(modelDir, it.first).let { f -> f.exists() && f.length() > 0 } }
+
+    /** Downloads the high-accuracy model (~660 MB, once). */
+    fun downloadAccurate(onProgress: (Float) -> Unit): Result<Unit> =
+        download(ACCURATE_FILES, ACCURATE_BASE_URL, onProgress).onSuccess { runCatching { loadAccurate() } }
+
+    /** Loads the high-accuracy model (a few seconds); safe to call more than once. */
+    fun loadAccurate() {
+        if (accurate != null || !accurateReady()) return
+        accurate = OfflineRecognizer(
+            config = OfflineRecognizerConfig(
+                featConfig = FeatureConfig(sampleRate = RATE, featureDim = 80),
+                modelConfig = OfflineModelConfig(
+                    transducer = OfflineTransducerModelConfig(
+                        encoder = File(modelDir, "acc-encoder.int8.onnx").absolutePath,
+                        decoder = File(modelDir, "acc-decoder.int8.onnx").absolutePath,
+                        joiner = File(modelDir, "acc-joiner.int8.onnx").absolutePath
+                    ),
+                    tokens = File(modelDir, "acc-tokens.txt").absolutePath,
+                    numThreads = 4,
+                    modelType = "nemo_transducer"
+                )
+            )
+        )
+    }
+
+    /** Re-reads a finished sentence with the accurate model; falls back to the live text. */
+    private fun accurateText(samples: FloatArray, fallback: String): String {
+        val rec = accurate ?: return fallback
+        return runCatching {
+            val st = rec.createStream()
+            try {
+                st.acceptWaveform(samples, RATE)
+                rec.decode(st)
+                rec.getResult(st).text.trim()
+            } finally {
+                st.release()
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallback
+    }
+
     /**
      * Downloads the speech models (~77 MB) from this app's GitHub release. [onProgress] gets 0..1.
      * Safe to call again after a failure; finished files are skipped.
      */
-    fun downloadModels(onProgress: (Float) -> Unit): Result<Unit> = runCatching {
+    fun downloadModels(onProgress: (Float) -> Unit): Result<Unit> = download(MODEL_FILES, MODEL_BASE_URL, onProgress)
+
+    private fun download(files: List<Pair<String, Long>>, baseUrl: String, onProgress: (Float) -> Unit): Result<Unit> = runCatching {
         modelDir.mkdirs()
         val client = OkHttpClient.Builder().readTimeout(60, TimeUnit.SECONDS).build()
-        val total = MODEL_FILES.sumOf { it.second }.toFloat()
+        val total = files.sumOf { it.second }.toFloat()
         var done = 0L
-        MODEL_FILES.forEach { (name, size) ->
+        files.forEach { (name, size) ->
             val target = File(modelDir, name)
             if (target.exists() && target.length() > 0) {
                 done += size
@@ -75,7 +126,7 @@ class ConversationEngine(
                 return@forEach
             }
             val tmp = File(modelDir, "$name.part")
-            client.newCall(Request.Builder().url("$MODEL_BASE_URL/$name").build()).execute().use { resp ->
+            client.newCall(Request.Builder().url("$baseUrl/$name").build()).execute().use { resp ->
                 check(resp.isSuccessful) { "Download of $name failed (${resp.code})." }
                 val body = resp.body ?: error("Empty download for $name.")
                 body.byteStream().use { input ->
@@ -99,6 +150,7 @@ class ConversationEngine(
     }
 
     private fun loadModels() {
+        runCatching { loadAccurate() }
         if (vad != null && recognizer != null) return
         vad = Vad(
             config = VadModelConfig(
@@ -129,7 +181,7 @@ class ConversationEngine(
                 // Your turn ends after ~0.8 s of silence once you've said something.
                 endpointConfig = EndpointConfig(
                     rule1 = EndpointRule(false, 2.4f, 0.0f),
-                    rule2 = EndpointRule(true, 0.8f, 0.0f),
+                    rule2 = EndpointRule(true, 1.0f, 0.0f),
                     rule3 = EndpointRule(false, 0.0f, 20.0f)
                 ),
                 enableEndpoint = true
@@ -178,6 +230,9 @@ class ConversationEngine(
         var lastText = ""
         var speechFrames = 0
         var bargedThisTurn = false
+        // Audio of the sentence in progress, for the accurate second pass (capped at 30 s).
+        val utterance = ArrayList<FloatArray>()
+        var utteranceLen = 0
         try {
             vad.reset()
             rec.startRecording()
@@ -199,6 +254,11 @@ class ConversationEngine(
                 while (!vad.empty()) vad.pop()
                 speechFrames = if (speaking) speechFrames + 1 else 0
 
+                if (accurate != null && utteranceLen < RATE * 30) {
+                    utterance.add(samples.copyOf())
+                    utteranceLen += samples.size
+                }
+
                 // Streaming recognition.
                 stream.acceptWaveform(samples, RATE)
                 while (recognizer.isReady(stream)) recognizer.decode(stream)
@@ -217,7 +277,17 @@ class ConversationEngine(
                 }
 
                 if (recognizer.isEndpoint(stream)) {
-                    if (text.isNotBlank()) onFinal(text)
+                    if (text.isNotBlank()) {
+                        if (accurate != null && utteranceLen > 0) {
+                            val audio = FloatArray(utteranceLen)
+                            var o = 0
+                            utterance.forEach { c -> c.copyInto(audio, o); o += c.size }
+                            val live = text
+                            secondPass.execute { onFinal(accurateText(audio, live)) }
+                        } else onFinal(text)
+                    }
+                    utterance.clear()
+                    utteranceLen = 0
                     recognizer.reset(stream)
                     lastText = ""
                     bargedThisTurn = false
@@ -248,6 +318,17 @@ class ConversationEngine(
         /** Prepared once by this repo's GitHub workflow from sherpa-onnx's published models. */
         private const val MODEL_BASE_URL =
             "https://github.com/giomagracia-creator/delamain-android/releases/download/voice-models-v1"
+
+        private const val ACCURATE_BASE_URL =
+            "https://github.com/giomagracia-creator/delamain-android/releases/download/voice-models-accurate-v1"
+
+        /** NVIDIA Parakeet TDT 0.6B v2 (English, CC-BY-4.0), via sherpa-onnx. */
+        private val ACCURATE_FILES = listOf(
+            "acc-encoder.int8.onnx" to 652_282_309L,
+            "acc-decoder.int8.onnx" to 7_257_753L,
+            "acc-joiner.int8.onnx" to 1_739_080L,
+            "acc-tokens.txt" to 9_384L
+        )
 
         /** File name to approximate size in bytes (for the progress bar). */
         private val MODEL_FILES = listOf(

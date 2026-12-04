@@ -461,6 +461,7 @@ class DelOverlay(private val service: AccessibilityService) {
                 lean = leanNow,
                 modifier = Modifier.size(96.dp)
             )
+            com.delamain.ops.ui.EmojiPopView(Modifier.align(Alignment.TopEnd), size = 38.dp)
         }
     }
 

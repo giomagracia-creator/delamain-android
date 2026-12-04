@@ -35,6 +35,15 @@ jobs:
             https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-2.0.3.aar
           ls -la app/libs
 
+      - name: Fetch animated emoji (Google Noto Emoji Animation, CC BY 4.0)
+        run: |
+          mkdir -p app/src/main/assets/emoji
+          for cp in 1f4a1 1f605 2728 1f970 1f92f 1f634 1f389 1f914 1f622 1f604 1f440 1f680 1f44d 1f62c 1f514; do
+            curl -fsSL -o app/src/main/assets/emoji/$cp.json \
+              https://fonts.gstatic.com/s/e/notoemoji/latest/$cp/lottie.json || echo "no animation for $cp"
+          done
+          ls app/src/main/assets/emoji
+
       - name: Restore release signing key
         env:
           KEYSTORE_B64: ${{ secrets.DELAMAIN_KEYSTORE_B64 }}

@@ -68,6 +68,9 @@ fun SettingsScreen(
     earsReady: Boolean = false,
     earsProgress: Float? = null,
     onDownloadEars: () -> Unit = {},
+    accurateReady: Boolean = false,
+    accurateProgress: Float? = null,
+    onDownloadAccurate: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -241,6 +244,17 @@ fun SettingsScreen(
         }
 
         item {
+            SectionCard(title = "CREDITS") {
+                Text(
+                    "Speech: k2-fsa/sherpa-onnx (Apache-2.0), Silero VAD (MIT), NVIDIA Parakeet TDT 0.6B v2 (CC-BY-4.0). " +
+                        "Animated emoji: Google Noto Emoji Animation (CC BY 4.0). Lottie by Airbnb (Apache-2.0).",
+                    color = DelamainTextMuted,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+
+        item {
             SectionCard(title = "OFF-LIMITS APPS") {
                 Text(
                     text = "Delamain never looks at or touches banking, payment, crypto, password-manager or authenticator apps. Add any other app's package name here (one per line or comma-separated).",
@@ -312,6 +326,29 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("⬇ Download conversation engine", color = DelamainCyan)
+                    }
+                }
+                if (earsReady) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        if (accurateReady) "Accurate speech on: NVIDIA Parakeet re-reads each sentence you say (with punctuation)."
+                        else "Accurate speech: a stronger model (NVIDIA Parakeet, ~660 MB, Wi-Fi) re-reads each sentence so Del catches your words.",
+                        color = DelamainTextMuted,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (accurateProgress != null) {
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { accurateProgress },
+                            color = DelamainCyan,
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                        )
+                        Text("Downloading… ${(accurateProgress * 100).toInt()}%", color = DelamainTextMuted, style = MaterialTheme.typography.bodySmall)
+                    } else if (!accurateReady) {
+                        OutlinedButton(
+                            onClick = onDownloadAccurate,
+                            border = BorderStroke(1.dp, DelamainCyan),
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                        ) { Text("⬇ Download accurate speech", color = DelamainCyan) }
                     }
                 }
                 Spacer(modifier = Modifier.height(10.dp))

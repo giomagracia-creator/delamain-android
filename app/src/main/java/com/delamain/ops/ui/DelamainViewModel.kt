@@ -59,7 +59,10 @@ data class DelamainUiState(
     /** On-device conversation engine: models downloaded? */
     val earsReady: Boolean = false,
     /** 0..1 while downloading the speech models, else null. */
-    val earsProgress: Float? = null
+    val earsProgress: Float? = null,
+    /** High-accuracy speech model downloaded? */
+    val accurateReady: Boolean = false,
+    val accurateProgress: Float? = null
 )
 
 class DelamainViewModel(application: Application) : AndroidViewModel(application) {
@@ -201,6 +204,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     private fun bargeIn() {
         if (!voiceController.speakingNow) return
         voiceController.stopSpeaking()
+        Pops.show(Pop.EYES)
         _uiState.update { it.copy(emotion = com.delamain.ops.data.DelEmotion.CURIOUS, avatarState = DelamainAvatarState.LISTENING) }
     }
 
@@ -235,6 +239,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
     /** A heads-up from a watch: shown in chat and on Del's bubble, and spoken if voice is on. */
     private fun nudge(line: String) {
+        Pops.show(Pop.BELL)
         val msg = ChatMessage(role = "delamain", content = "🔔 $line")
         db.saveChatMessage(msg)
         _uiState.update { it.copy(messages = it.messages + msg, emotion = com.delamain.ops.data.DelEmotion.EXCITED) }
@@ -251,6 +256,22 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         if (now - lastBrainSync < 10 * 60_000) return
         lastBrainSync = now
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { app.extras.syncBrain() }
+    }
+
+    /** Downloads the high-accuracy speech model (~660 MB, once). */
+    fun downloadAccurate() {
+        if (_uiState.value.accurateProgress != null) return
+        _uiState.update { it.copy(accurateProgress = 0f) }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val result = ears.downloadAccurate { p -> _uiState.update { it.copy(accurateProgress = p) } }
+            _uiState.update {
+                it.copy(
+                    accurateProgress = null,
+                    accurateReady = ears.accurateReady(),
+                    statusBanner = result.exceptionOrNull()?.let { e -> "Accurate speech download stopped: ${e.message}. Tap again to resume." }
+                )
+            }
+        }
     }
 
     /** Downloads the on-device speech models (~70 MB, once). */
@@ -270,7 +291,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     }
 
     init {
-        _uiState.update { it.copy(earsReady = ears.modelsReady()) }
+        _uiState.update { it.copy(earsReady = ears.modelsReady(), accurateReady = ears.accurateReady()) }
         viewModelScope.launch {
             uiState.map { it.liveConversation to (it.isBusy && vault.wakeWordWhileWorking) }
                 .distinctUntilChanged()
@@ -528,6 +549,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         if (showInChat) db.saveChatMessage(userMsg)
         taskApproved = false
         userTurnText = text
+        Pops.show(Pop.THINKING)
         // Delete guard: a go-ahead covers the task it answered; the next new request starts fresh.
         if (deleteApproved) { deleteApproved = false; deleteBriefed = false }
         briefMark = 0
@@ -592,6 +614,14 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             db.saveChatMessage(replyMsg)
             refreshLocalStores()
             val failed = reply.startsWith("⚠️") || reply == "Stopped."
+            val mood = detectEmotion(text, reply, failed)
+            Pops.show(when {
+                failed -> Pop.SAD
+                mood == com.delamain.ops.data.DelEmotion.LOVE -> Pop.HEARTS
+                mood == com.delamain.ops.data.DelEmotion.SURPRISED -> Pop.MIND_BLOWN
+                orchestrator.currentTurnIsAiTask -> Pop.PARTY
+                else -> Pop.SPARKLES
+            })
             com.delamain.ops.bridge.OverlayBus.focus.value = null
             if (voiceController.listeningNow && !_uiState.value.liveConversation) voiceController.stopListening()
             _uiState.update {
@@ -729,6 +759,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             if (deleteApproved) return null
             deleteBriefed = true
             briefMark = userTurnText.length
+            Pops.show(Pop.GRIMACE)
             return "Delete guard: \"${label.take(60)}\" is held. First read from the screen how many items this deletes and " +
                 "whether it's permanent or goes to Trash/Bin (look for 'Trash', 'Bin', 'permanently', 'can't be undone'). " +
                 "Tell the user in one line, e.g. \"3 photos → Trash, recoverable for 30 days. Delete?\" and stop. " +
@@ -843,6 +874,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             // Verify: a touch only counts as done if the screen changed.
             val unchanged = outcome.isSuccess && before != null && before == screen.observe(includeScreenshot = false).description
             if (unchanged) {
+                Pops.show(Pop.SWEAT)
                 val blind = look.description.contains("(no readable elements)")
                 val advice = "NOT DONE: the screen didn't change, so that touch was ignored. " +
                     (if (blind) "This screen exposes no elements. " else "") +

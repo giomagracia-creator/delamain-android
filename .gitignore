@@ -19,3 +19,6 @@ node_modules
 
 # Large native library fetched by CI
 app/libs/*.aar
+
+# Animated emoji fetched by CI
+app/src/main/assets/emoji/

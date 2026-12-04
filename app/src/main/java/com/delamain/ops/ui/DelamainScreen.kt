@@ -182,18 +182,20 @@ fun DelamainOpsScreen(
 
             // The mascot.
             // Tap Del to make him stop talking.
+            Box(modifier = Modifier.align(Alignment.CenterHorizontally)) {
             DelMascot(
                 state = mood,
                 emotion = state.emotion,
                 audioAmplitude = state.audioAmplitude,
                 modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
                     .size(mascotSize)
                     .clickable(
                         interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                         indication = null
                     ) { if (mood == DelamainAvatarState.SPEAKING) onStopSpeaking() }
             )
+                EmojiPopView(Modifier.align(Alignment.TopEnd), size = 48.dp)
+            }
 
             // What Del is doing right now, with a Stop button.
             AnimatedVisibility(
