@@ -47,6 +47,22 @@
             android:theme="@style/Theme.DelamainOps.QuickInput"
             android:windowSoftInputMode="adjustResize|stateAlwaysVisible" />
 
+        <!-- Receives the browser redirect after signing in to a connector. -->
+        <activity
+            android:name=".OAuthCallbackActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.DelamainOps.QuickInput">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="com.delamain.ops" android:host="oauth" />
+            </intent-filter>
+        </activity>
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

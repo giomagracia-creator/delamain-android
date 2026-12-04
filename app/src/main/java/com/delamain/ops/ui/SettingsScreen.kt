@@ -233,6 +233,10 @@ fun SettingsScreen(
         }
 
         item {
+            SectionCard(title = "CONNECTORS") { ConnectorsPanel() }
+        }
+
+        item {
             SectionCard(title = "OFF-LIMITS APPS") {
                 Text(
                     text = "Delamain never looks at or touches banking, payment, crypto, password-manager or authenticator apps. Add any other app's package name here (one per line or comma-separated).",

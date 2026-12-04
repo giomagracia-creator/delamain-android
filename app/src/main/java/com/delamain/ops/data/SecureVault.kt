@@ -49,6 +49,23 @@ class SecureVault(context: Context) {
     val hasApiKey: Boolean
         get() = anthropicApiKey.isNotBlank()
 
+    // --- Connector secrets (tokens/keys): encrypted storage only, never the plain settings file ---
+
+    private val memorySecrets = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun secret(key: String): String = secure?.getString(key, "").orEmpty().ifBlank { memorySecrets[key].orEmpty() }
+
+    fun setSecret(key: String, value: String) {
+        if (secure != null) {
+            if (value.isBlank()) secure.edit().remove(key).apply() else secure.edit().putString(key, value).apply()
+        } else {
+            if (value.isBlank()) memorySecrets.remove(key) else memorySecrets[key] = value
+        }
+    }
+
+    fun flag(key: String): Boolean = prefs.getBoolean(key, false)
+    fun setFlag(key: String, value: Boolean) = prefs.edit().putBoolean(key, value).apply()
+
     var claudeModel: String
         get() = prefs.getString(KEY_CLAUDE_MODEL, "").orEmpty().ifBlank { DEFAULT_MODEL }
         set(value) = prefs.edit().putString(KEY_CLAUDE_MODEL, value.trim()).apply()

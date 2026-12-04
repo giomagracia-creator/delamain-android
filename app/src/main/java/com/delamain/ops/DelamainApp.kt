@@ -23,6 +23,9 @@ class DelamainApp : Application() {
     lateinit var orchestrator: DelamainOrchestrator
         private set
 
+    lateinit var connectors: com.delamain.ops.data.ConnectorStore
+        private set
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -33,10 +36,12 @@ class DelamainApp : Application() {
         com.delamain.ops.bridge.PolicyEngine.userBlockedPackages = vault.blockedPackages
         database = DelamainDatabase(this)
         phoneBridge = PhoneBridge(this)
+        connectors = com.delamain.ops.data.ConnectorStore(vault)
         orchestrator = DelamainOrchestrator(
             client = ClaudeClient(),
             vault = vault,
-            db = database
+            db = database,
+            connectors = connectors
         )
     }
 

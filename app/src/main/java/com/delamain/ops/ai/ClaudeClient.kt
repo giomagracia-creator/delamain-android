@@ -35,6 +35,9 @@ data class ClaudeTurn(
 /** The outcome of one tool call, sent back to Claude. */
 data class ToolResult(val id: String, val output: String, val isError: Boolean, val image: ImageAttachment?)
 
+/** A remote MCP server to attach to a request (token may be blank for open servers). */
+data class McpServer(val name: String, val url: String, val token: String)
+
 /** A base64 image to send to Claude. */
 data class ImageAttachment(val mediaType: String, val base64Data: String)
 
@@ -58,7 +61,8 @@ class ClaudeClient {
         system: String,
         messages: List<JsonObject>,
         tools: JsonArray,
-        maxTokens: Int = 8000
+        maxTokens: Int = 8000,
+        mcpServers: List<McpServer> = emptyList()
     ): Result<ClaudeTurn> = withContext(Dispatchers.IO) {
         runCatching {
             require(apiKey.isNotBlank()) { "No Anthropic API key saved. Open Brain → paste your key." }
@@ -77,7 +81,22 @@ class ClaudeClient {
                         put("cache_control", buildJsonObject { put("type", "ephemeral") })
                     })
                 })
-                put("tools", tools)
+                put("tools", if (mcpServers.isEmpty()) tools else JsonArray(tools + mcpServers.map { s ->
+                    buildJsonObject {
+                        put("type", "mcp_toolset")
+                        put("mcp_server_name", s.name)
+                    }
+                }))
+                if (mcpServers.isNotEmpty()) put("mcp_servers", buildJsonArray {
+                    mcpServers.forEach { s ->
+                        add(buildJsonObject {
+                            put("type", "url")
+                            put("url", s.url)
+                            put("name", s.name)
+                            if (s.token.isNotBlank()) put("authorization_token", s.token)
+                        })
+                    }
+                })
                 put("messages", JsonArray(withRollingCache(messages)))
             }
 
@@ -86,6 +105,7 @@ class ClaudeClient {
                 .header("x-api-key", apiKey)
                 .header("anthropic-version", "2023-06-01")
                 .header("content-type", "application/json")
+                .apply { if (mcpServers.isNotEmpty()) header("anthropic-beta", "mcp-client-2025-11-20") }
                 .post(body.toString().toRequestBody("application/json".toMediaType()))
                 .build()
 
