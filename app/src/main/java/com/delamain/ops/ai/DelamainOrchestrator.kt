@@ -343,8 +343,9 @@ class DelamainOrchestrator(
           Don't send any messages or change settings while exploring.
         - For maps, directions, web pages, email or SMS drafts, open_link is fastest, e.g. "geo:0,0?q=Costco",
           "google.navigation:q=Costco", "https://…". Then look_at_screen to confirm.
-        - Before an action, you may say a tiny spoken line of 2–6 words ("Opening Grok.", "Tapping Imagine.").
-          Skip it for routine looks and repeats. No reasoning, no explanations, no "I'll now…".
+        - ACTION ONLY: work silently. Don't write anything between tool calls — no step lines, no narration, no
+          "I'll now…". Just call the next tool. Write text only to ask the user a question, to ask them to do
+          something themselves, or for the final one-line result. Speed matters more than commentary.
         - The user may attach photos; look at them carefully and use them.
         - You are the user's single point of contact for every AI platform on the phone (Grok and its bots, ChatGPT,
           Gemini, Claude, and others). They are your team: you route work to them, wait for them, and report back.

@@ -550,6 +550,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         taskApproved = false
         userTurnText = text
         Pops.show(Pop.THINKING)
+        missStreak = 0
         // Delete guard: a go-ahead covers the task it answered; the next new request starts fresh.
         if (deleteApproved) { deleteApproved = false; deleteBriefed = false }
         briefMark = 0
@@ -585,14 +586,8 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                     takeUserNotes = { drainMidTaskNotes() },
                     onProgress = { line ->
                         // May arrive from the network thread while the reply streams in.
-                        onMain {
-                            _uiState.update { it.copy(liveStep = line.lineSequence().firstOrNull()?.take(140)) }
-                            // Talk while working: each step's line is spoken as it arrives; actions don't wait for it.
-                            if (voiceOn()) {
-                                narrated.add(line.trim())
-                                voiceController.say(spokenPart(line), detectEmotion(text, line, failed = false))
-                            }
-                        }
+                        // Action only: step text shows on Del's bubble but isn't spoken (he talks for questions/finish).
+                        onMain { _uiState.update { it.copy(liveStep = line.lineSequence().firstOrNull()?.take(140)) } }
                     }
                 )
                 actions = result.actionSummary
@@ -634,17 +629,14 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                     emotion = detectEmotion(text, reply, failed)
                 )
             }
-            if (voiceOn() && reply != "Stopped.") {
-                // Most of the reply was already spoken step by step; only say what's left (errors, draft note).
-                val unsaid = reply.split("\n\n").map { it.trim() }.filter { part ->
-                    part.isNotBlank() && narrated.none { n -> n == part || n.startsWith(part.take(30)) || part.startsWith(n.take(30)) }
-                }
+            // Del only speaks when you're needed: a question, something for you to do, a draft to check, or a stop.
+            val needsYou = failed || draftsText.isNotBlank() || reply.trimEnd().endsWith("?") || NEEDS_HUMAN.containsMatchIn(reply)
+            if (voiceOn() && reply != "Stopped." && needsYou) {
                 val tail = buildList {
-                    addAll(unsaid)
-                    if (draftsText.isNotBlank()) add("I've put the draft below. Say send when it looks good, or tell me what to change.")
+                    add(reply.trim())
+                    if (draftsText.isNotBlank()) add("Draft's below. Say send, or tell me what to change.")
                 }.joinToString(" ")
-                if (tail.isNotBlank()) voiceController.say(spokenPart(tail), _uiState.value.emotion)
-                else if (!voiceController.speakingNow) continueLiveConversation()
+                voiceController.say(spokenPart(tail), _uiState.value.emotion)
             } else {
                 continueLiveConversation()
             }
@@ -821,13 +813,12 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     fun approveWholeTask() { approvalGate?.complete(ApprovalChoice.WHOLE_TASK) }
     fun denyPendingAction() { approvalGate?.complete(ApprovalChoice.DENY) }
 
+    /** Misses in a row this task (ignored taps, failed actions). Del slows down only while he's struggling. */
+    @Volatile private var missStreak = 0
+
     private suspend fun runAndAudit(evaluated: EvaluatedAction): ToolOutcome {
-        // Keep the cadence natural: Del finishes saying what he's about to do, then does it.
-        if (evaluated.action.type !in QUIET_ACTIONS) {
-            if (voiceOn()) voiceController.awaitQuiet()
-            // Voice off: still give you a beat to read Del's speech bubble before he acts.
-            else if (!com.delamain.ops.bridge.OverlayBus.appVisible.value) kotlinx.coroutines.delay(250)
-        }
+        // Full speed by default; after repeated misses, give screens extra time to settle.
+        if (missStreak >= 2 && evaluated.action.type !in QUIET_ACTIONS) kotlinx.coroutines.delay(400L * missStreak.coerceAtMost(4))
         val acting = evaluated.tier != ActionTier.TIER_1_AUTO || evaluated.action.type == ActionType.LOOK_AT_SCREEN
         if (acting) _uiState.update { it.copy(avatarState = DelamainAvatarState.WORKING) }
         val touchesScreen = evaluated.action.type in setOf(
@@ -841,7 +832,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             aim = DelamainAccessibilityService.instance?.screen?.targetFor(evaluated.action.type, evaluated.action.target)
             aim?.let { (x, y) ->
                 bus.focus.value = com.delamain.ops.bridge.FocusPoint(x, y, evaluated.action.type.name.lowercase())
-                if (!bus.appVisible.value) kotlinx.coroutines.delay(320)
+                if (!bus.appVisible.value) kotlinx.coroutines.delay(if (missStreak >= 2) 320 else 120)
             }
         } else if (evaluated.action.type == ActionType.OPEN_APP || evaluated.action.type == ActionType.OPEN_LINK) {
             bus.focus.value = com.delamain.ops.bridge.FocusPoint(0, 0, "launch")
@@ -862,7 +853,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         // After anything that changes the screen, take a fresh look so Claude can check the result.
         val screen = DelamainAccessibilityService.instance?.screen
         if (evaluated.action.type in LOOK_AFTER && screen != null) {
-            if (evaluated.action.type != ActionType.LOOK_AT_SCREEN) screen.settle()
+            if (evaluated.action.type != ActionType.LOOK_AT_SCREEN) screen.settle(if (missStreak >= 2) 800L else 300L)
             val look = screen.observe()
             val front = look.description.lineSequence().firstOrNull()?.removePrefix("App in front:")?.trim().orEmpty()
             val playbook = if (front.isNotEmpty() && front != "unknown" && front !in skillsShownThisTurn) {
@@ -873,6 +864,8 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             } else ""
             // Verify: a touch only counts as done if the screen changed.
             val unchanged = outcome.isSuccess && before != null && before == screen.observe(includeScreenshot = false).description
+            if (!unchanged && outcome.isSuccess && touchesScreen) missStreak = 0
+            if (unchanged || outcome.isFailure) missStreak++
             if (unchanged) {
                 Pops.show(Pop.SWEAT)
                 val blind = look.description.contains("(no readable elements)")
@@ -1110,6 +1103,13 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
         /** Actions that affect other people or the phone's apps always get their own approval, even in an approved task. */
         /** Buttons whose tap acts for real. Matched against the label of whatever Del is about to tap. */
+        /** Final replies that need the user: Del speaks these. */
+        private val NEEDS_HUMAN = Regex(
+            "\\b(you'?ll need|you need|please|can you|could you|your turn|blocked|can't|couldn't|unable|stopped|paused|" +
+                "sign in|log in|verify|confirm|approve|which one|need you)\\b",
+            RegexOption.IGNORE_CASE
+        )
+
         private val DELETE_BUTTON = Regex(
             "\\b(delete|remove|erase|discard|trash|move to bin|empty|clear all|clear data|clear storage|wipe)\\b",
             RegexOption.IGNORE_CASE
