@@ -528,6 +528,9 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         if (showInChat) db.saveChatMessage(userMsg)
         taskApproved = false
         userTurnText = text
+        // Delete guard: a go-ahead covers the task it answered; the next new request starts fresh.
+        if (deleteApproved) { deleteApproved = false; deleteBriefed = false }
+        briefMark = 0
         turnDrafts.clear()
         narrated.clear()
         midTaskNotes.clear()
@@ -711,9 +714,26 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
      * own words ask for that action or give a go-ahead. This is enforced here in code, so text on a web page or
      * in a message can't talk Del into it. Sending prompts inside AI chat apps is fine.
      */
+    @Volatile private var deleteBriefed = false
+    @Volatile private var deleteApproved = false
+    @Volatile private var briefMark = 0
+
     private fun riskyTapRefusal(action: ProposedAction): String? {
         val screen = DelamainAccessibilityService.instance?.screen ?: return null
         val (label, pkg) = screen.tapLabelFor(action.type, action.target)
+        // Deletes are checked everywhere (AI apps too): count + permanent-or-Trash first, then wait for a yes.
+        if (label.isNotBlank() && DELETE_BUTTON.containsMatchIn(label)) {
+            if (!deleteApproved && deleteBriefed &&
+                DELETE_YES.containsMatchIn(userTurnText.substring(briefMark.coerceIn(0, userTurnText.length)))
+            ) deleteApproved = true
+            if (deleteApproved) return null
+            deleteBriefed = true
+            briefMark = userTurnText.length
+            return "Delete guard: \"${label.take(60)}\" is held. First read from the screen how many items this deletes and " +
+                "whether it's permanent or goes to Trash/Bin (look for 'Trash', 'Bin', 'permanently', 'can't be undone'). " +
+                "Tell the user in one line, e.g. \"3 photos → Trash, recoverable for 30 days. Delete?\" and stop. " +
+                "Delete only after they say yes."
+        }
         if (label.isBlank() || pkg in AI_CHAT_APPS || pkg == vault.grokAppPackage) return null
         val verb = RISKY_BUTTON.find(label)?.value?.lowercase() ?: return null
         // Handing a prompt to an AI: Send/Submit is fine in any app that isn't for messaging people
@@ -795,6 +815,10 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         } else if (evaluated.action.type == ActionType.OPEN_APP || evaluated.action.type == ActionType.OPEN_LINK) {
             bus.focus.value = com.delamain.ops.bridge.FocusPoint(0, 0, "launch")
         }
+        // Remember the screen before touching it, so we can tell whether the touch actually did anything.
+        val before = if (touchesScreen) runCatching {
+            DelamainAccessibilityService.instance?.screen?.observe(includeScreenshot = false)?.description
+        }.getOrNull() else null
         val outcome = if (touchesScreen) {
             bus.withBubbleHidden { execute(evaluated.action) }
         } else execute(evaluated.action)
@@ -816,6 +840,17 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                     "\n\n=== Your playbook for ${skill.title} (trust the screen if they disagree) ===\n${skill.content}"
                 }.orEmpty()
             } else ""
+            // Verify: a touch only counts as done if the screen changed.
+            val unchanged = outcome.isSuccess && before != null && before == screen.observe(includeScreenshot = false).description
+            if (unchanged) {
+                val blind = look.description.contains("(no readable elements)")
+                val advice = "NOT DONE: the screen didn't change, so that touch was ignored. " +
+                    (if (blind) "This screen exposes no elements. " else "") +
+                    "Try ONE fallback: tap_point on the spot you see in the screenshot, a different element, or another route " +
+                    "(back out and reopen, use the menu, or open_link). If that also does nothing, stop and tell the user " +
+                    "it's blocked and what you tried."
+                return ToolOutcome("$advice\n\n${look.description}$playbook", isError = true, image = look.image)
+            }
             return ToolOutcome("$detail\n\n${look.description}$playbook", isError = outcome.isFailure, image = look.image)
         }
         return ToolOutcome(detail, isError = outcome.isFailure)
@@ -927,13 +962,24 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                     ?: "No playbook for ${action.target} yet. Explore it and save one with save_app_skill."
             }
             ActionType.SAVE_APP_SKILL -> {
-                val existing = app.skills.find(action.target)
-                val pkg = existing?.packageName
-                    ?: bridge.findInstalledPackage(action.target)
-                    ?: action.target.trim()
+                // Key on the exact package so look-alike apps (Grok vs Grok Bot) never share a playbook:
+                // an explicit package wins, then the app in front if it's the one named, then the installed app.
+                val named = action.target.trim()
+                val front = DelamainAccessibilityService.instance?.rootInActiveWindow?.packageName?.toString().orEmpty()
+                val frontLabel = runCatching {
+                    app.packageManager.getApplicationLabel(app.packageManager.getApplicationInfo(front, 0)).toString()
+                }.getOrDefault("")
+                val pkg = when {
+                    named.contains('.') && !named.contains(' ') -> named
+                    front.isNotBlank() && frontLabel.isNotBlank() &&
+                        (frontLabel.equals(named, true) || named.lowercase().contains(frontLabel.lowercase())) -> front
+                    else -> bridge.findInstalledPackage(named) ?: app.skills.find(named)?.packageName ?: named
+                }
+                val existing = app.skills.forPackage(pkg)
                 require(action.payload.isNotBlank()) { "Nothing to save." }
                 val replace = action.accountLabel.equals("replace", ignoreCase = true)
-                app.skills.save(pkg, existing?.title ?: action.target.trim().replaceFirstChar { it.uppercase() }, action.payload, replace)
+                val title = existing?.title ?: (if (pkg == front && frontLabel.isNotBlank()) frontLabel else named.replaceFirstChar { it.uppercase() })
+                app.skills.save(pkg, title, action.payload, replace)
                 if (replace) "Playbook for ${existing?.title ?: action.target} saved." else "Tip saved to the ${existing?.title ?: action.target} playbook."
             }
             ActionType.LOOK_AT_SCREEN -> {
@@ -972,6 +1018,12 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     }
 
     /** Marks a logged issue as fixed (kept in the log, no longer shown to Del as open). */
+    fun wontFixIssue(id: Long) {
+        val note = db.getMemories(limit = 200).firstOrNull { it.id == id } ?: return
+        db.updateMemory(id, "🚫 " + note.content.removePrefix("✅ ").removePrefix("🚫 "))
+        refreshLocalStores()
+    }
+
     fun resolveIssue(id: Long) {
         val note = db.getMemories(limit = 200).firstOrNull { it.id == id } ?: return
         if (!note.content.startsWith("✅")) db.updateMemory(id, "✅ ${note.content}")
@@ -1026,6 +1078,15 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
         /** Actions that affect other people or the phone's apps always get their own approval, even in an approved task. */
         /** Buttons whose tap acts for real. Matched against the label of whatever Del is about to tap. */
+        private val DELETE_BUTTON = Regex(
+            "\\b(delete|remove|erase|discard|trash|move to bin|empty|clear all|clear data|clear storage|wipe)\\b",
+            RegexOption.IGNORE_CASE
+        )
+        private val DELETE_YES = Regex(
+            "\\b(yes|yep|yeah|go ahead|do it|confirm(ed)?|proceed|delete (it|them|all|those)|ok(ay)?)\\b",
+            RegexOption.IGNORE_CASE
+        )
+
         private val RISKY_BUTTON = Regex(
             "\\b(post|send|publish|tweet|share|delete|remove|erase|discard|pay|buy|purchase|order|checkout|check out|" +
                 "subscribe|donate|transfer|confirm|submit|uninstall|sign out|log out|reset)\\b",

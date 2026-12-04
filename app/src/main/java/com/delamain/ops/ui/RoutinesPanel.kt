@@ -32,6 +32,12 @@ fun RoutinesPanel() {
         color = DelamainTextMuted,
         style = MaterialTheme.typography.bodySmall
     )
+    if (routines.none { it.prompt.startsWith("Morning brief") }) {
+        TextButton(onClick = {
+            store.addRoutine(MORNING_BRIEF, 7, 30, "daily")
+            version++
+        }) { Text("＋ Add morning brief (7:30 daily)", color = com.delamain.ops.ui.theme.DelamainCyan) }
+    }
     if (routines.isEmpty() && watches.isEmpty()) {
         Text("Nothing scheduled.", color = DelamainTextMuted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
     }
@@ -49,3 +55,7 @@ fun RoutinesPanel() {
         }
     }
 }
+
+/** Built-in daily routine: only what matters from notifications and texts. */
+const val MORNING_BRIEF = "Morning brief: use triage_notifications and read my recent texts and calls, then tell me only what " +
+    "matters in up to 3 short lines (who needs a reply, anything time-sensitive). Skip the noise. Don't open other apps."

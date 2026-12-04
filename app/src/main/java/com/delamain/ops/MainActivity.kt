@@ -173,6 +173,7 @@ class MainActivity : ComponentActivity() {
                             onAddMemory = vm::addManualMemory,
                             onDeleteMemory = vm::deleteMemory,
                             onResolveIssue = vm::resolveIssue,
+                            onWontFixIssue = vm::wontFixIssue,
                             modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding).imePadding()
                         )
                         2 -> SettingsScreen(

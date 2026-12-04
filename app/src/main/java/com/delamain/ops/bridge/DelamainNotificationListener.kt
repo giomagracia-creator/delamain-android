@@ -21,11 +21,13 @@ class DelamainNotificationListener : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         isConnected = true
+        instance = this
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
         isConnected = false
+        instance = null
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -87,6 +89,11 @@ class DelamainNotificationListener : NotificationListenerService() {
     companion object {
         @Volatile
         var isConnected: Boolean = false
+            private set
+
+        /** The running listener, for reading and clearing the notification shade. */
+        @Volatile
+        var instance: DelamainNotificationListener? = null
             private set
 
         @Volatile

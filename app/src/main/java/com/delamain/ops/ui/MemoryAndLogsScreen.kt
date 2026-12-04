@@ -50,6 +50,7 @@ fun MemoryAndLogsScreen(
     onAddMemory: (String, String) -> Unit,
     onDeleteMemory: (Long) -> Unit,
     onResolveIssue: (Long) -> Unit = {},
+    onWontFixIssue: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
@@ -88,7 +89,7 @@ fun MemoryAndLogsScreen(
             }
             Spacer(modifier = Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text("Issue log (${issues.count { !it.content.startsWith("✅") }} open)", color = DelamainTextPrimary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("Issue log (${issues.count { !it.content.startsWith("✅") && !it.content.startsWith("🚫") }} open)", color = DelamainTextPrimary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 if (issues.isNotEmpty() || lessons.isNotEmpty()) {
                     Text(
                         "Copy all",
@@ -111,7 +112,7 @@ fun MemoryAndLogsScreen(
             }
             if (issues.isEmpty()) Text("No issues logged.", color = DelamainTextMuted, style = MaterialTheme.typography.bodySmall)
             issues.forEach { note ->
-                val fixed = note.content.startsWith("✅")
+                val fixed = note.content.startsWith("✅") || note.content.startsWith("🚫")
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
                     Text(
                         note.content,
@@ -120,6 +121,7 @@ fun MemoryAndLogsScreen(
                         modifier = Modifier.weight(1f)
                     )
                     if (!fixed) Text("Fixed", color = DelamainCyan, style = MaterialTheme.typography.labelSmall, modifier = Modifier.clickable { onResolveIssue(note.id) }.padding(8.dp))
+                    if (!fixed) Text("Won't fix", color = DelamainTextMuted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.clickable { onWontFixIssue(note.id) }.padding(8.dp))
                     Text("✕", color = DelamainTextMuted, modifier = Modifier.clickable { onDeleteMemory(note.id) }.padding(8.dp))
                 }
             }
