@@ -233,6 +233,26 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /** A heads-up from a watch: shown in chat and on Del's bubble, and spoken if voice is on. */
+    private fun nudge(line: String) {
+        val msg = ChatMessage(role = "delamain", content = "🔔 $line")
+        db.saveChatMessage(msg)
+        _uiState.update { it.copy(messages = it.messages + msg, emotion = com.delamain.ops.data.DelEmotion.EXCITED) }
+        if (voiceOn()) voiceController.say(spokenPart(line), com.delamain.ops.data.DelEmotion.EXCITED)
+    }
+
+    private var lastBrainSync = 0L
+
+    /** Backs Del's memory up to GitHub at most every 10 minutes, quietly, when GitHub is connected. */
+    private fun backUpBrainSoon() {
+        val app = getApplication<com.delamain.ops.DelamainApp>()
+        if (!app.connectors.isConnected("github")) return
+        val now = System.currentTimeMillis()
+        if (now - lastBrainSync < 10 * 60_000) return
+        lastBrainSync = now
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { app.extras.syncBrain() }
+    }
+
     /** Downloads the on-device speech models (~70 MB, once). */
     fun downloadEars() {
         if (_uiState.value.earsProgress != null) return
@@ -283,6 +303,10 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             }
         }
         DelamainNotificationListener.onNewEventCallback = { refreshLocalStores() }
+        com.delamain.ops.bridge.OverlayBus.brainAlive = true
+        viewModelScope.launch {
+            com.delamain.ops.bridge.OverlayBus.nudges.collect { line -> nudge(line) }
+        }
         app.takeLastCrashReport()?.let { report ->
             val note = ChatMessage(
                 role = "system",
@@ -535,11 +559,14 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                     handler = ActionHandler { action -> handleAction(action) },
                     takeUserNotes = { drainMidTaskNotes() },
                     onProgress = { line ->
-                        _uiState.update { it.copy(liveStep = line.lineSequence().firstOrNull()?.take(140)) }
-                        // Talk while working: each step's line is spoken as it arrives; actions don't wait for it.
-                        if (voiceOn()) {
-                            narrated.add(line.trim())
-                            voiceController.say(spokenPart(line), detectEmotion(text, line, failed = false))
+                        // May arrive from the network thread while the reply streams in.
+                        onMain {
+                            _uiState.update { it.copy(liveStep = line.lineSequence().firstOrNull()?.take(140)) }
+                            // Talk while working: each step's line is spoken as it arrives; actions don't wait for it.
+                            if (voiceOn()) {
+                                narrated.add(line.trim())
+                                voiceController.say(spokenPart(line), detectEmotion(text, line, failed = false))
+                            }
                         }
                     }
                 )
@@ -589,6 +616,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                 continueLiveConversation()
             }
             narrated.clear()
+            backUpBrainSoon()
             // Anything added after Del's last step becomes the next request automatically.
             val leftover = drainMidTaskNotes()
             if (leftover.isNotEmpty()) {
@@ -747,7 +775,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         if (evaluated.action.type !in QUIET_ACTIONS) {
             if (voiceOn()) voiceController.awaitQuiet()
             // Voice off: still give you a beat to read Del's speech bubble before he acts.
-            else if (!com.delamain.ops.bridge.OverlayBus.appVisible.value) kotlinx.coroutines.delay(500)
+            else if (!com.delamain.ops.bridge.OverlayBus.appVisible.value) kotlinx.coroutines.delay(250)
         }
         val acting = evaluated.tier != ActionTier.TIER_1_AUTO || evaluated.action.type == ActionType.LOOK_AT_SCREEN
         if (acting) _uiState.update { it.copy(avatarState = DelamainAvatarState.WORKING) }
@@ -762,7 +790,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             aim = DelamainAccessibilityService.instance?.screen?.targetFor(evaluated.action.type, evaluated.action.target)
             aim?.let { (x, y) ->
                 bus.focus.value = com.delamain.ops.bridge.FocusPoint(x, y, evaluated.action.type.name.lowercase())
-                if (!bus.appVisible.value) kotlinx.coroutines.delay(560)
+                if (!bus.appVisible.value) kotlinx.coroutines.delay(320)
             }
         } else if (evaluated.action.type == ActionType.OPEN_APP || evaluated.action.type == ActionType.OPEN_LINK) {
             bus.focus.value = com.delamain.ops.bridge.FocusPoint(0, 0, "launch")
@@ -986,6 +1014,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         DelamainNotificationListener.onNewEventCallback = null
         voiceController.shutdown()
         ears.stop()
+        com.delamain.ops.bridge.OverlayBus.brainAlive = false
     }
 
     companion object {

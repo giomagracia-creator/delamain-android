@@ -1,0 +1,177 @@
+package com.delamain.ops.data
+
+import android.app.AlarmManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import com.delamain.ops.DelamainApp
+import com.delamain.ops.MainActivity
+import com.delamain.ops.R
+import com.delamain.ops.bridge.OverlayBus
+import com.delamain.ops.bridge.OverlayCommand
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.util.Calendar
+
+/** A request Del runs on a schedule ("every weekday at 8:00, give me my morning brief"). */
+@Serializable
+data class Routine(val id: Long, val prompt: String, val hour: Int, val minute: Int, val days: String)
+
+/** Something to tell the user about when it shows up in a notification ("tell me when ChatGPT finishes"). */
+@Serializable
+data class Watch(val id: Long, val app: String, val contains: String, val note: String, val repeat: Boolean = false)
+
+/** Routines (alarms) and notification watches, saved in settings. */
+class Routines(private val context: Context, private val vault: SecureVault) {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun routines(): List<Routine> = runCatching { json.decodeFromString<List<Routine>>(vault.text(KEY_ROUTINES)) }.getOrDefault(emptyList())
+    fun watches(): List<Watch> = runCatching { json.decodeFromString<List<Watch>>(vault.text(KEY_WATCHES)) }.getOrDefault(emptyList())
+
+    fun addRoutine(prompt: String, hour: Int, minute: Int, days: String): Routine {
+        val r = Routine(System.currentTimeMillis(), prompt.trim(), hour.coerceIn(0, 23), minute.coerceIn(0, 59), normalizeDays(days))
+        vault.setText(KEY_ROUTINES, json.encodeToString(routines() + r))
+        schedule(r)
+        return r
+    }
+
+    fun removeRoutine(id: Long) {
+        cancelAlarm(id)
+        vault.setText(KEY_ROUTINES, json.encodeToString(routines().filterNot { it.id == id }))
+    }
+
+    fun addWatch(app: String, contains: String, note: String, repeat: Boolean): Watch {
+        val w = Watch(System.currentTimeMillis(), app.trim(), contains.trim(), note.trim(), repeat)
+        vault.setText(KEY_WATCHES, json.encodeToString(watches() + w))
+        return w
+    }
+
+    fun removeWatch(id: Long) = vault.setText(KEY_WATCHES, json.encodeToString(watches().filterNot { it.id == id }))
+
+    /** Called for every notification: returns the heads-up lines for watches it matches. */
+    fun matchNotification(pkg: String, title: String, text: String): List<String> {
+        val hay = "$pkg $title $text".lowercase()
+        val hits = watches().filter { w ->
+            val appOk = w.app.isBlank() || appAliases(w.app).any { hay.contains(it) }
+            val textOk = w.contains.isBlank() || hay.contains(w.contains.lowercase())
+            appOk && textOk
+        }
+        hits.filterNot { it.repeat }.forEach { removeWatch(it.id) }
+        return hits.map { w -> (w.note.ifBlank { "Heads up from ${w.app.ifBlank { "your phone" }}" }) + ": " + "$title — $text".take(140) }
+    }
+
+    fun rescheduleAll() = routines().forEach { schedule(it) }
+
+    fun schedule(r: Routine) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val next = nextTime(r) ?: return
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pending(r.id))
+    }
+
+    private fun cancelAlarm(id: Long) {
+        (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(pending(id))
+    }
+
+    private fun pending(id: Long): PendingIntent = PendingIntent.getBroadcast(
+        context, (id % Int.MAX_VALUE).toInt(),
+        Intent(context, RoutineReceiver::class.java).putExtra("routine_id", id),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+
+    private fun nextTime(r: Routine): Long? {
+        val allowed = dayNumbers(r.days)
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, r.hour); set(Calendar.MINUTE, r.minute); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }
+        repeat(8) {
+            if (cal.timeInMillis > System.currentTimeMillis() + 5_000 && cal.get(Calendar.DAY_OF_WEEK) in allowed) return cal.timeInMillis
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        return null
+    }
+
+    companion object {
+        private const val KEY_ROUTINES = "routines_v1"
+        private const val KEY_WATCHES = "watches_v1"
+        private val DAY_NAMES = listOf("sun", "mon", "tue", "wed", "thu", "fri", "sat")
+
+        fun normalizeDays(days: String): String {
+            val d = days.trim().lowercase()
+            return when {
+                d.isBlank() || d.startsWith("every") || d == "daily" -> "daily"
+                d.startsWith("weekday") -> "weekdays"
+                d.startsWith("weekend") -> "weekends"
+                else -> DAY_NAMES.filter { d.contains(it) }.joinToString(",").ifBlank { "daily" }
+            }
+        }
+
+        fun dayNumbers(days: String): Set<Int> = when (days) {
+            "daily" -> (1..7).toSet()
+            "weekdays" -> (2..6).toSet()
+            "weekends" -> setOf(1, 7)
+            else -> days.split(",").mapNotNull { n -> DAY_NAMES.indexOf(n).takeIf { it >= 0 }?.plus(1) }.toSet()
+        }
+
+        fun describe(r: Routine) = "%02d:%02d %s — %s".format(r.hour, r.minute, r.days, r.prompt)
+
+        private fun appAliases(app: String): List<String> {
+            val a = app.lowercase().trim()
+            return when {
+                a.contains("gemini") -> listOf("gemini", "bard", "googlequicksearchbox")
+                a.contains("chatgpt") || a.contains("openai") -> listOf("chatgpt", "openai")
+                a.contains("grok") -> listOf("grok")
+                a.contains("claude") -> listOf("claude", "anthropic")
+                else -> listOf(a)
+            }
+        }
+
+        private const val CHANNEL = "delamain_nudges"
+
+        /** Shows a heads-up notification; tapping opens Del (and runs [prompt] if given). */
+        fun notify(context: Context, title: String, text: String, prompt: String? = null) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                nm.createNotificationChannel(NotificationChannel(CHANNEL, "Del heads-ups", NotificationManager.IMPORTANCE_HIGH))
+            }
+            val open = PendingIntent.getActivity(
+                context, (System.currentTimeMillis() % 100000).toInt(),
+                Intent(context, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .apply { if (prompt != null) putExtra(MainActivity.EXTRA_PROMPT, prompt) },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val n = NotificationCompat.Builder(context, CHANNEL)
+                .setSmallIcon(R.drawable.ic_delamain_core)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build()
+            runCatching { nm.notify((System.currentTimeMillis() % 100000).toInt(), n) }
+        }
+    }
+}
+
+/** Fires a routine: runs it right away if Del is open, otherwise asks you with a notification. Also re-arms after reboot. */
+class RoutineReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val routines = DelamainApp.instance.routines
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
+            routines.rescheduleAll()
+            return
+        }
+        val id = intent.getLongExtra("routine_id", -1)
+        val r = routines.routines().firstOrNull { it.id == id } ?: return
+        routines.schedule(r) // arm the next one
+        if (OverlayBus.brainAlive && OverlayBus.commands.tryEmit(OverlayCommand.SendText("(Scheduled routine) ${r.prompt}"))) return
+        Routines.notify(context, "Del routine", "Tap to run: ${r.prompt}", "(Scheduled routine) ${r.prompt}")
+    }
+}

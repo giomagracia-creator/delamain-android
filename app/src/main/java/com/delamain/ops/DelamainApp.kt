@@ -26,6 +26,12 @@ class DelamainApp : Application() {
     lateinit var connectors: com.delamain.ops.data.ConnectorStore
         private set
 
+    lateinit var routines: com.delamain.ops.data.Routines
+        private set
+
+    lateinit var extras: com.delamain.ops.ai.DelExtras
+        private set
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -37,11 +43,15 @@ class DelamainApp : Application() {
         database = DelamainDatabase(this)
         phoneBridge = PhoneBridge(this)
         connectors = com.delamain.ops.data.ConnectorStore(vault)
+        routines = com.delamain.ops.data.Routines(this, vault)
+        routines.rescheduleAll()
+        extras = com.delamain.ops.ai.DelExtras(connectors, database, skills, routines)
         orchestrator = DelamainOrchestrator(
             client = ClaudeClient(),
             vault = vault,
             db = database,
-            connectors = connectors
+            connectors = connectors,
+            extras = extras
         )
     }
 

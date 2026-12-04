@@ -1,0 +1,209 @@
+package com.delamain.ops.ai
+
+import android.util.Base64
+import com.delamain.ops.bridge.DelamainAccessibilityService
+import com.delamain.ops.data.ConnectorStore
+import com.delamain.ops.data.DelamainDatabase
+import com.delamain.ops.data.Routines
+import com.delamain.ops.data.SkillStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.TimeUnit
+
+/**
+ * Del's own tools that don't touch a screen: GitHub project spaces and the shared "delamain-brain" repo,
+ * scheduled routines, notification watches, and waiting for a screen to finish changing.
+ */
+class DelExtras(
+    private val connectors: ConnectorStore,
+    private val db: DelamainDatabase,
+    private val skills: SkillStore,
+    private val routines: Routines
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+    private val http = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+
+    val names = setOf(
+        "create_project_space", "sync_brain", "schedule_routine", "list_routines", "cancel_routine",
+        "watch_for", "wait_for_screen"
+    )
+
+    val definitions: List<JsonObject> = listOf(
+        tool("create_project_space", "Create a GitHub repo for a new project (private by default) with a README, so every agent works from one place. Use when the user starts a new project.",
+            "name" to "string:Short project name", "description" to "string:One line about the project", "public" to "boolean:true only if the user asked for public"),
+        tool("sync_brain", "Back up Del's memory, lessons, issue log and app playbooks to the user's private GitHub repo delamain-brain (other agents can read it there). Happens automatically; call when the user asks."),
+        tool("schedule_routine", "Run a request on a schedule, e.g. a morning brief. Confirm the time back to the user in a few words.",
+            "prompt" to "string:What Del should do each time, in the user's words", "time" to "string:24h time HH:mm", "days" to "string:daily, weekdays, weekends, or days like mon,wed,fri"),
+        tool("list_routines", "List scheduled routines and active watches."),
+        tool("cancel_routine", "Cancel a routine or watch by its id or a word from it.", "which" to "string:id or keyword"),
+        tool("watch_for", "Tell the user when a notification shows up, e.g. when ChatGPT finishes or a delivery arrives.",
+            "app" to "string:App name to watch (Grok, ChatGPT, Gemini, Amazon…), or empty for any", "contains" to "string:Words the notification must contain, or empty",
+            "note" to "string:What to say, e.g. ChatGPT finished your report", "repeat" to "boolean:keep watching after the first match"),
+        tool("wait_for_screen", "Wait until the screen stops changing (an AI finishing its answer, a page loading), then look at it. Much faster than repeated look_at_screen.",
+            "max_seconds" to "integer:Longest wait, 3-90 (default 30)")
+    )
+
+    suspend fun handle(name: String, input: JsonObject): ToolResult? = when (name) {
+        "create_project_space" -> text(createProject(input.s("name"), input.s("description"), input.b("public")))
+        "sync_brain" -> text(syncBrain())
+        "schedule_routine" -> text(schedule(input.s("prompt"), input.s("time"), input.s("days")))
+        "list_routines" -> text(listAll())
+        "cancel_routine" -> text(cancel(input.s("which")))
+        "watch_for" -> {
+            val w = routines.addWatch(input.s("app"), input.s("contains"), input.s("note"), input.b("repeat"))
+            text(Result.success("Watching ${w.app.ifBlank { "all apps" }}${if (w.contains.isNotBlank()) " for \"${w.contains}\"" else ""} (id ${w.id})."))
+        }
+        "wait_for_screen" -> waitForScreen(input["max_seconds"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 30)
+        else -> null
+    }
+
+    // ---------------- GitHub ----------------
+
+    private suspend fun gh(method: String, path: String, body: JsonObject? = null): Pair<Int, JsonElement?> = withContext(Dispatchers.IO) {
+        val token = connectors.tokenFor("github")
+        check(connectors.isConnected("github") && token.isNotBlank()) { "GitHub isn't connected. Brain → Connectors → GitHub → Token (a personal access token with repo access)." }
+        val req = Request.Builder().url("https://api.github.com$path")
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .method(method, body?.toString()?.toRequestBody("application/json".toMediaType()))
+            .build()
+        http.newCall(req).execute().use { r ->
+            val raw = r.body?.string().orEmpty()
+            if (r.code == 401 || r.code == 403) error("GitHub refused the token (${r.code}). Use a personal access token with repo access in Connectors → GitHub → Token.")
+            r.code to runCatching { json.parseToJsonElement(raw) }.getOrNull()
+        }
+    }
+
+    private suspend fun login(): String = gh("GET", "/user").second?.jsonObject?.get("login")?.jsonPrimitive?.contentOrNull
+        ?: error("Couldn't read your GitHub account.")
+
+    private suspend fun ensureRepo(owner: String, name: String, description: String, private: Boolean): Boolean {
+        if (gh("GET", "/repos/$owner/$name").first == 200) return false
+        val (code, resp) = gh("POST", "/user/repos", buildJsonObject {
+            put("name", name); put("description", description); put("private", private); put("auto_init", true)
+        })
+        check(code in 200..201) { "GitHub couldn't create $name: ${resp?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull}" }
+        return true
+    }
+
+    private suspend fun putFile(owner: String, repo: String, path: String, content: String, message: String) {
+        val existing = gh("GET", "/repos/$owner/$repo/contents/$path")
+        val sha = if (existing.first == 200) existing.second?.jsonObject?.get("sha")?.jsonPrimitive?.contentOrNull else null
+        val (code, resp) = gh("PUT", "/repos/$owner/$repo/contents/$path", buildJsonObject {
+            put("message", message)
+            put("content", Base64.encodeToString(content.toByteArray(), Base64.NO_WRAP))
+            if (sha != null) put("sha", sha)
+        })
+        check(code in 200..201) { "Couldn't write $path: ${resp?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull}" }
+    }
+
+    private suspend fun createProject(name: String, description: String, public: Boolean): Result<String> = runCatching {
+        val slug = name.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').take(80)
+        require(slug.isNotBlank()) { "Need a project name." }
+        val owner = login()
+        val created = ensureRepo(owner, slug, description, !public)
+        putFile(owner, slug, "PROJECT.md",
+            "# $name\n\n$description\n\n## Workspace\nShared space for Del and the other agents (Grok, ChatGPT, Gemini, Claude).\n\n" +
+                "- `notes/` — research and decisions\n- `outputs/` — finished work from each AI\n",
+            "Del: project space")
+        "${if (created) "Created" else "Already had"} github.com/$owner/$slug${if (!public) " (private)" else ""}."
+    }
+
+    /** Backs up memory, lessons, issues and playbooks to the private delamain-brain repo. */
+    suspend fun syncBrain(): Result<String> = runCatching {
+        val owner = login()
+        ensureRepo(owner, "delamain-brain", "Del's shared memory, lessons and app playbooks", true)
+        val mem = db.getMemories(limit = 500)
+        fun section(cat: String?) = mem.filter { m -> if (cat == null) m.category != "lesson" && m.category != "issue" else m.category == cat }
+            .joinToString("\n") { "- ${it.content}" }.ifBlank { "_(none yet)_" }
+        putFile(owner, "delamain-brain", "memory.md", "# Memory\n\n${section(null)}\n", "Del: sync memory")
+        putFile(owner, "delamain-brain", "lessons.md", "# How the user wants Del to work\n\n${section("lesson")}\n", "Del: sync lessons")
+        putFile(owner, "delamain-brain", "issues.md", "# Issue log\n\n${section("issue")}\n", "Del: sync issues")
+        skills.all().forEach { sk -> putFile(owner, "delamain-brain", "skills/${sk.packageName}.md", sk.content, "Del: sync ${sk.title} playbook") }
+        "Synced to github.com/$owner/delamain-brain."
+    }
+
+    // ---------------- Routines & watches ----------------
+
+    private fun schedule(prompt: String, time: String, days: String): Result<String> = runCatching {
+        val m = Regex("(\\d{1,2}):(\\d{2})").find(time) ?: error("Time must be HH:mm.")
+        val r = routines.addRoutine(prompt, m.groupValues[1].toInt(), m.groupValues[2].toInt(), days)
+        "Scheduled: ${Routines.describe(r)} (id ${r.id})."
+    }
+
+    private fun listAll(): Result<String> = Result.success(buildString {
+        val rs = routines.routines(); val ws = routines.watches()
+        appendLine(if (rs.isEmpty()) "No routines." else "Routines:\n" + rs.joinToString("\n") { "- [${it.id}] ${Routines.describe(it)}" })
+        append(if (ws.isEmpty()) "No watches." else "Watches:\n" + ws.joinToString("\n") { "- [${it.id}] ${it.app} ${it.contains} → ${it.note}" })
+    })
+
+    private fun cancel(which: String): Result<String> = runCatching {
+        val w = which.trim().lowercase()
+        val r = routines.routines().firstOrNull { it.id.toString() == w || it.prompt.lowercase().contains(w) }
+        if (r != null) { routines.removeRoutine(r.id); return@runCatching "Cancelled routine: ${r.prompt}." }
+        val wa = routines.watches().firstOrNull { it.id.toString() == w || "${it.app} ${it.contains} ${it.note}".lowercase().contains(w) }
+            ?: error("Nothing matches \"$which\".")
+        routines.removeWatch(wa.id)
+        "Stopped watching ${wa.app}."
+    }
+
+    // ---------------- Screen ----------------
+
+    private suspend fun waitForScreen(maxSeconds: Int): ToolResult {
+        val screen = DelamainAccessibilityService.instance?.screen
+            ?: return ToolResult("", "Screen control is off.", true, null)
+        val deadline = System.currentTimeMillis() + maxSeconds.coerceIn(3, 90) * 1000L
+        var last = ""
+        var stableSince = System.currentTimeMillis()
+        delay(800)
+        while (System.currentTimeMillis() < deadline) {
+            val now = screen.observe(includeScreenshot = false).description
+            if (now != last) { last = now; stableSince = System.currentTimeMillis() }
+            else if (System.currentTimeMillis() - stableSince >= 2_000) break
+            delay(700)
+        }
+        val obs = screen.observe()
+        return ToolResult("", obs.description, false, obs.image)
+    }
+
+    // ---------------- helpers ----------------
+
+    private fun text(r: Result<String>) = ToolResult("", r.getOrElse { it.message ?: "Failed." }, r.isFailure, null)
+    private fun JsonObject.s(k: String) = this[k]?.jsonPrimitive?.contentOrNull.orEmpty()
+    private fun JsonObject.b(k: String) = runCatching { this[k]?.jsonPrimitive?.boolean }.getOrNull() ?: false
+
+    private fun tool(name: String, description: String, vararg params: Pair<String, String>) = buildJsonObject {
+        put("name", name)
+        put("description", description)
+        put("input_schema", buildJsonObject {
+            put("type", "object")
+            put("properties", buildJsonObject {
+                params.forEach { (p, spec) ->
+                    put(p, buildJsonObject {
+                        put("type", spec.substringBefore(':'))
+                        put("description", spec.substringAfter(':'))
+                    })
+                }
+            })
+            if (name == "create_project_space") put("required", JsonArray(listOf(JsonPrimitive("name"))))
+            if (name == "schedule_routine") put("required", JsonArray(listOf(JsonPrimitive("prompt"), JsonPrimitive("time"))))
+        })
+    }
+}

@@ -62,7 +62,9 @@ class ClaudeClient {
         messages: List<JsonObject>,
         tools: JsonArray,
         maxTokens: Int = 8000,
-        mcpServers: List<McpServer> = emptyList()
+        mcpServers: List<McpServer> = emptyList(),
+        /** When set, the reply streams in and each text piece is passed here as it arrives. */
+        onText: ((String) -> Unit)? = null
     ): Result<ClaudeTurn> = withContext(Dispatchers.IO) {
         runCatching {
             require(apiKey.isNotBlank()) { "No Anthropic API key saved. Open Brain → paste your key." }
@@ -98,6 +100,7 @@ class ClaudeClient {
                     }
                 })
                 put("messages", JsonArray(withRollingCache(messages)))
+                if (onText != null) put("stream", true)
             }
 
             val request = Request.Builder()
@@ -108,6 +111,19 @@ class ClaudeClient {
                 .apply { if (mcpServers.isNotEmpty()) header("anthropic-beta", "mcp-client-2025-11-20") }
                 .post(body.toString().toRequestBody("application/json".toMediaType()))
                 .build()
+
+            if (onText != null) {
+                return@runCatching httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        val raw = response.body?.string().orEmpty()
+                        val apiMsg = runCatching {
+                            json.parseToJsonElement(raw).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
+                        }.getOrNull()
+                        error("Claude API ${response.code}: ${apiMsg ?: raw.take(300)}")
+                    }
+                    readStream(response.body ?: error("Empty response."), onText)
+                }
+            }
 
             httpClient.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
@@ -140,6 +156,75 @@ class ClaudeClient {
                 )
             }
         }
+    }
+
+    /**
+     * Rebuilds the assistant message from server-sent events. Every block (text, thinking with its signature,
+     * tool calls, connector blocks) is reassembled exactly so it can be sent back unchanged.
+     */
+    private fun readStream(body: okhttp3.ResponseBody, onText: (String) -> Unit): ClaudeTurn {
+        val blocks = sortedMapOf<Int, MutableMap<String, JsonElement>>()
+        val partialJson = mutableMapOf<Int, StringBuilder>()
+        var stopReason = ""
+        val source = body.source()
+        while (!source.exhausted()) {
+            val line = source.readUtf8Line() ?: break
+            if (!line.startsWith("data:")) continue
+            val data = line.removePrefix("data:").trim()
+            if (data.isEmpty()) continue
+            val ev = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: continue
+            when (ev["type"]?.jsonPrimitive?.contentOrNull) {
+                "content_block_start" -> {
+                    val idx = ev["index"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: continue
+                    blocks[idx] = (ev["content_block"]?.jsonObject ?: JsonObject(emptyMap())).toMutableMap()
+                }
+                "content_block_delta" -> {
+                    val idx = ev["index"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: continue
+                    val block = blocks[idx] ?: continue
+                    val delta = ev["delta"]?.jsonObject ?: continue
+                    fun append(key: String, piece: String) {
+                        block[key] = JsonPrimitive((block[key]?.jsonPrimitive?.contentOrNull.orEmpty()) + piece)
+                    }
+                    when (delta["type"]?.jsonPrimitive?.contentOrNull) {
+                        "text_delta" -> delta["text"]?.jsonPrimitive?.contentOrNull?.let { append("text", it); onText(it) }
+                        "thinking_delta" -> delta["thinking"]?.jsonPrimitive?.contentOrNull?.let { append("thinking", it) }
+                        "signature_delta" -> delta["signature"]?.jsonPrimitive?.contentOrNull?.let { block["signature"] = JsonPrimitive(it) }
+                        "input_json_delta" -> delta["partial_json"]?.jsonPrimitive?.contentOrNull?.let {
+                            partialJson.getOrPut(idx) { StringBuilder() }.append(it)
+                        }
+                    }
+                }
+                "content_block_stop" -> {
+                    val idx = ev["index"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: continue
+                    partialJson.remove(idx)?.toString()?.takeIf { it.isNotBlank() }?.let { raw ->
+                        blocks[idx]?.set("input", json.parseToJsonElement(raw))
+                    }
+                }
+                "message_delta" -> ev["delta"]?.jsonObject?.get("stop_reason")?.jsonPrimitive?.contentOrNull?.let { stopReason = it }
+                "error" -> error("Claude API: ${ev["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull ?: data.take(200)}")
+            }
+        }
+        val content = JsonArray(blocks.values.map { b ->
+            // Streaming leaves "citations" as an empty list on text blocks; drop it so the block is accepted back.
+            JsonObject(b.filterKeys { k -> !(k == "citations" && (b[k] as? JsonArray)?.isEmpty() == true) })
+        })
+        val texts = mutableListOf<String>()
+        val calls = mutableListOf<ToolCall>()
+        content.forEach { el ->
+            val obj = el.jsonObject
+            when (obj["type"]?.jsonPrimitive?.contentOrNull) {
+                "text" -> obj["text"]?.jsonPrimitive?.contentOrNull?.let { texts.add(it) }
+                "tool_use" -> calls.add(
+                    ToolCall(
+                        id = obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        input = obj["input"] as? JsonObject ?: JsonObject(emptyMap())
+                    )
+                )
+            }
+        }
+        check(stopReason.isNotBlank()) { "The reply was cut off. Try again." }
+        return ClaudeTurn(texts.joinToString("\n").trim(), calls, stopReason, content)
     }
 
     /**

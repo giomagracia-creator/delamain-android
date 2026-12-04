@@ -63,6 +63,9 @@ class SecureVault(context: Context) {
         }
     }
 
+    fun text(key: String): String = prefs.getString(key, "").orEmpty()
+    fun setText(key: String, value: String) = prefs.edit().putString(key, value).apply()
+
     fun flag(key: String): Boolean = prefs.getBoolean(key, false)
     fun setFlag(key: String, value: Boolean) = prefs.edit().putBoolean(key, value).apply()
 

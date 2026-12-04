@@ -35,6 +35,12 @@ sealed interface OverlayCommand {
  * Connects the chat (view model) and the floating bubble (drawn by the accessibility service).
  */
 object OverlayBus {
+    /** Short heads-ups for the user (watched notifications, routine results). Collected by the view model. */
+    val nudges = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 8)
+
+    /** True while the main screen's view model is alive and can run requests. */
+    @Volatile var brainAlive: Boolean = false
+
     val state = MutableStateFlow(OverlaySnapshot())
     val commands = MutableSharedFlow<OverlayCommand>(extraBufferCapacity = 8)
 

@@ -55,6 +55,15 @@ class DelamainNotificationListener : NotificationListenerService() {
             timestamp = sbn.postTime
         )
 
+        // Watches ("tell me when ChatGPT finishes") work for any app, including ones whose text Del doesn't store.
+        runCatching {
+            DelamainApp.instance.routines.matchNotification(pkg, title, text).forEach { line ->
+                if (!(OverlayBus.brainAlive && OverlayBus.nudges.tryEmit(line))) {
+                    com.delamain.ops.data.Routines.notify(this, "Del", line)
+                }
+            }
+        }
+
         runCatching {
             DelamainApp.instance.database.recordIncomingEvent(event)
             onNewEventCallback?.invoke(event)

@@ -380,26 +380,19 @@ class DelOverlay(private val service: AccessibilityService) {
     private fun onKeyboard(top: Int?) {
         val control = controlView
         if (top == null) {
-            controlBeforeKeyboard?.let { (x, y) ->
-                controlParams.x = x
-                controlParams.y = y
-                control?.let { runCatching { wm.updateViewLayout(it, controlParams) } }
-            }
+            // Keyboard gone: bring the control button back where it was.
+            control?.visibility = android.view.View.VISIBLE
             controlBeforeKeyboard = null
             if (bodyView != null && OverlayBus.focus.value == null) homeSpot().let { (x, y) -> flyTo(x, y) }
             return
         }
-        if (control != null && controlParams.y + control.height > top - dp(8)) {
-            if (controlBeforeKeyboard == null) controlBeforeKeyboard = controlParams.x to controlParams.y
-            controlParams.y = (top - control.height - dp(12)).coerceAtLeast(dp(40))
-            runCatching { wm.updateViewLayout(control, controlParams) }
-        }
-        if (bodyView != null && bodyParams.y + bodySize > top - dp(8)) {
+        // While you type, the control button steps away entirely so it never sits on an input box or Send button.
+        control?.visibility = android.view.View.GONE
+        if (bodyView != null && bodyParams.y + bodySize > dp(140)) {
             val (w, _) = screenSize()
-            // Float up out of the way, to the side opposite the control button.
-            val x = if (controlParams.x > w / 2) dp(16) else w - bodySize - dp(16)
-            val y = (top - bodySize - dp(110)).coerceAtLeast(dp(110))
-            flyTo(x, y, 620L)
+            // Float up to the top corner, out of the way of the text you're typing and the app's buttons.
+            val x = if (bodyParams.x > w / 2) w - bodySize - dp(8) else dp(8)
+            flyTo(x, dp(56), 620L)
             react(KEYBOARD_LINES.random(), DelEmotion.SAD, 2800)
         }
     }

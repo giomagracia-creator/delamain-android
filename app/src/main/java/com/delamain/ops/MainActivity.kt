@@ -49,7 +49,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
 import com.delamain.ops.bridge.DelamainForegroundService
 import com.delamain.ops.ui.DelamainOpsScreen
 import com.delamain.ops.ui.DelamainViewModel
@@ -63,6 +65,25 @@ import com.delamain.ops.ui.theme.ObsidianSurface
 
 @OptIn(ExperimentalLayoutApi::class)
 class MainActivity : ComponentActivity() {
+
+    companion object {
+        /** A request to run when opened from a routine or heads-up notification. */
+        const val EXTRA_PROMPT = "del_prompt"
+    }
+
+    private fun runPromptFrom(intent: android.content.Intent?) {
+        val prompt = intent?.getStringExtra(EXTRA_PROMPT)?.takeIf { it.isNotBlank() } ?: return
+        intent.removeExtra(EXTRA_PROMPT)
+        lifecycleScope.launch {
+            kotlinx.coroutines.delay(1200) // let Del's brain start listening first
+            com.delamain.ops.bridge.OverlayBus.commands.emit(com.delamain.ops.bridge.OverlayCommand.SendText(prompt))
+        }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        runPromptFrom(intent)
+    }
 
     override fun onStart() {
         super.onStart()
@@ -78,6 +99,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         runCatching { DelamainForegroundService.start(this) }
+        runPromptFrom(intent)
 
         enableEdgeToEdge()
         setContent {
