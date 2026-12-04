@@ -688,6 +688,9 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         val (label, pkg) = screen.tapLabelFor(action.type, action.target)
         if (label.isBlank() || pkg in AI_CHAT_APPS || pkg == vault.grokAppPackage) return null
         val verb = RISKY_BUTTON.find(label)?.value?.lowercase() ?: return null
+        // Handing a prompt to an AI: Send/Submit is fine in any app that isn't for messaging people
+        // (Gemini, for one, often runs inside the Google app).
+        if (orchestrator.currentTurnIsAiTask && pkg !in MESSAGING_APPS && verb in setOf("send", "submit")) return null
         val userAskedForIt = Regex("\\b${Regex.escape(verb)}", RegexOption.IGNORE_CASE).containsMatchIn(userTurnText)
         if (userAskedForIt || userGaveGoAhead()) return null
         return "Held: \"${label.take(60)}\" would $verb something for real. Tell the user exactly what you're about to do " +
@@ -1003,7 +1006,8 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         /** AI chat apps, where tapping Send just sends a prompt to an assistant. */
         private val AI_CHAT_APPS = setOf(
             "ai.x.grok", "com.openai.chatgpt", "com.google.android.apps.bard", "com.anthropic.claude",
-            "com.deepseek.chat", "ai.perplexity.app.android", "com.microsoft.copilot", "com.delamain.ops"
+            "com.deepseek.chat", "ai.perplexity.app.android", "com.microsoft.copilot", "com.delamain.ops",
+            "com.google.android.googlequicksearchbox"
         )
 
         /** Apps where pressing enter sends a message to a person. */

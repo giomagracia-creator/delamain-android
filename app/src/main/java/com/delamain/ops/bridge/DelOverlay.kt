@@ -488,7 +488,7 @@ class DelOverlay(private val service: AccessibilityService) {
         }
         val speech = when {
             reactLine.isNotBlank() -> reactLine
-            st.isBusy && !st.liveStep.isNullOrBlank() -> st.liveStep.orEmpty()
+            st.isBusy && !st.liveStep.isNullOrBlank() -> shortLine(st.liveStep.orEmpty())
             !st.isBusy -> shownReply
             else -> ""
         }.replace(Regex("[*_`#]"), "").trim()
@@ -770,4 +770,10 @@ class DelOverlay(private val service: AccessibilityService) {
             "Zoom! Okay, I landed."
         )
     }
+}
+
+/** Del's speech bubble shows one short line: the first sentence, cut at ~70 characters. */
+private fun shortLine(text: String): String {
+    val first = text.trim().split(Regex("(?<=[.!?])\\s+")).firstOrNull().orEmpty()
+    return if (first.length <= 70) first else first.take(68).substringBeforeLast(' ') + "…"
 }

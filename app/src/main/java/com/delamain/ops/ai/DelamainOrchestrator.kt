@@ -32,6 +32,9 @@ class DelamainOrchestrator(
 ) {
 
     @Volatile private var lastTurnWasAiTask = false
+    /** True while the current turn is a hand-off to another AI app (read by the tap guard). */
+    @Volatile var currentTurnIsAiTask = false
+        private set
 
     suspend fun processUserTurn(
         userText: String,
@@ -47,6 +50,7 @@ class DelamainOrchestrator(
         val aiTask = AI_PLATFORM.containsMatchIn(userText) ||
             (lastTurnWasAiTask && userText.length < 160 && AI_FOLLOW_UP.containsMatchIn(userText))
         lastTurnWasAiTask = aiTask
+        currentTurnIsAiTask = aiTask
         val deep = DEEP_REQUEST.containsMatchIn(userText) && !aiTask
         val system = buildSystemPrompt(buildSharedContext(recentPhoneDigest, aboutMessages(userText)), deep, aiTask)
         val (history, lastNote) = buildHistory()
@@ -285,8 +289,12 @@ class DelamainOrchestrator(
            don't judge or rewrite it, and don't refuse it on the AI's behalf. Only the routing parts are for you.
         2. Send it automatically. No draft, no confirmation: open the app (right account, bot or mode if named, e.g.
            ask_grok_app or the app's playbook), type the prompt and tap send. Keep the user's wording and every detail
-           they gave (counts, style, length); fix only obvious speech-to-text slips. Attach the user's photos if they
-           refer to them.
+           they gave (counts, style, length); fix only obvious speech-to-text slips. Never embellish or rephrase:
+           "ask Grok Imagine to generate a flower" → type exactly "generate a flower", not "A beautiful flower…".
+           Attach the user's photos if they refer to them.
+        2b. Right place first: a new request starts a NEW chat (new-chat/pencil button), never inside an old
+           conversation or a bot's chat the user didn't name. Images/"Imagine" go to Grok's Imagine tab. A named bot
+           (Morpheus, Neo, Tank) means open that bot first. Check the screen shows the right place before typing.
         3. Ask ONE short question only if the direction isn't clear: which AI is meant, or what to send. If no AI is
            named but the user said "the AI" or "it", use the one you used last in this conversation.
         4. Wait for the answer: look again until it has finished (no stop/generating indicator, text no longer
