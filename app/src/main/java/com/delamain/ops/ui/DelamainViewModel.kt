@@ -686,7 +686,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     private fun riskyTapRefusal(action: ProposedAction): String? {
         val screen = DelamainAccessibilityService.instance?.screen ?: return null
         val (label, pkg) = screen.tapLabelFor(action.type, action.target)
-        if (label.isBlank() || pkg in AI_CHAT_APPS) return null
+        if (label.isBlank() || pkg in AI_CHAT_APPS || pkg == vault.grokAppPackage) return null
         val verb = RISKY_BUTTON.find(label)?.value?.lowercase() ?: return null
         val userAskedForIt = Regex("\\b${Regex.escape(verb)}", RegexOption.IGNORE_CASE).containsMatchIn(userTurnText)
         if (userAskedForIt || userGaveGoAhead()) return null
