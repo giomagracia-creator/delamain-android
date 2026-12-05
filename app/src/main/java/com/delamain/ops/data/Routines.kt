@@ -175,7 +175,7 @@ class RoutineReceiver : BroadcastReceiver() {
         val km = context.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
         if (km.isKeyguardLocked) {
             DelamainApp.instance.vault.setText("routine_pending", r.prompt)
-            notify(context, "Del routine waiting", "Unlock your phone and I'll run: ${r.prompt}")
+            Routines.notify(context, "Del routine waiting", "Unlock your phone and I'll run: ${r.prompt}")
             return
         }
         if (OverlayBus.brainAlive && OverlayBus.commands.tryEmit(OverlayCommand.SendText("(Scheduled routine) ${r.prompt}"))) return
