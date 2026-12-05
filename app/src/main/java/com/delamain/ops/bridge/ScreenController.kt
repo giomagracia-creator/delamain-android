@@ -356,6 +356,20 @@ class ScreenController(private val service: DelamainAccessibilityService) {
         return false
     }
 
+    /** Every visible piece of text on screen, top to bottom, untruncated (for copying an AI's full answer). */
+    fun allText(): String {
+        val root = service.rootInActiveWindow ?: return ""
+        val parts = mutableListOf<Pair<Int, String>>()
+        fun visit(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 60 || !n.isVisibleToUser) return
+            val t = n.text?.toString()?.trim().orEmpty()
+            if (t.isNotEmpty() && !n.isEditable) parts.add(Rect().also { n.getBoundsInScreen(it) }.top to t)
+            for (i in 0 until n.childCount) visit(n.getChild(i), depth + 1)
+        }
+        visit(root, 0)
+        return parts.sortedBy { it.first }.map { it.second }.distinct().joinToString("\n")
+    }
+
     /** A direct gesture tap at screen pixels (fallback when an app ignores accessibility clicks). */
     fun tapRaw(x: Float, y: Float): Boolean = gestureTap(x, y, false)
 

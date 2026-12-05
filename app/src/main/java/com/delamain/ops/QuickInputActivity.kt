@@ -58,12 +58,16 @@ class QuickInputActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             var text by remember { mutableStateOf("") }
+            var pickedAis by remember { mutableStateOf(setOf<String>()) }
+            var teamMode by remember { mutableStateOf(false) }
             val focus = remember { FocusRequester() }
             LaunchedEffect(Unit) { focus.requestFocus() }
             val busy = OverlayBus.state.value.isBusy
 
             fun send() {
-                if (text.isNotBlank()) OverlayBus.commands.tryEmit(OverlayCommand.SendText(text.trim()))
+                if (text.isNotBlank()) OverlayBus.commands.tryEmit(
+                    OverlayCommand.SendText(com.delamain.ops.ui.AiApps.route(text, pickedAis.toList(), teamMode))
+                )
                 finish()
             }
 
@@ -75,6 +79,13 @@ class QuickInputActivity : ComponentActivity() {
                     .imePadding()
                     .navigationBarsPadding()
             ) {
+                androidx.compose.foundation.layout.Column {
+                com.delamain.ops.ui.AiTargetChips(
+                    picked = pickedAis,
+                    team = teamMode,
+                    onToggle = { a -> pickedAis = if (a in pickedAis) pickedAis - a else pickedAis + a },
+                    onToggleTeam = { teamMode = !teamMode }
+                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -128,6 +139,7 @@ class QuickInputActivity : ComponentActivity() {
                             .background(Brush.linearGradient(listOf(Color(0xFF00E5FF), Color(0xFF8B7BFF))))
                             .clickable { send() }
                     ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = Color(0xFF05070D), modifier = Modifier.size(20.dp)) }
+                }
                 }
             }
         }

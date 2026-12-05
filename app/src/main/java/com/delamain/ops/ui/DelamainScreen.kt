@@ -332,6 +332,16 @@ fun DelamainOpsScreen(
                 }
             }
 
+            // Pick which AI(s) get the message, or run them as a team on a shared project.
+            var pickedAis by remember { mutableStateOf(setOf<String>()) }
+            var teamMode by remember { mutableStateOf(false) }
+            AiTargetChips(
+                picked = pickedAis,
+                team = teamMode,
+                onToggle = { a -> pickedAis = if (a in pickedAis) pickedAis - a else pickedAis + a },
+                onToggleTeam = { teamMode = !teamMode }
+            )
+
             // Floating input pill.
             InputPill(
                 draft = draft,
@@ -343,7 +353,7 @@ fun DelamainOpsScreen(
                 onPickPhotos = onPickPhotos,
                 onMic = { if (mood == DelamainAvatarState.SPEAKING && !state.liveConversation) onStopSpeaking() else onToggleMic() },
                 onSend = {
-                    onSendPrompt(draft)
+                    onSendPrompt(AiApps.route(draft, pickedAis.toList(), teamMode))
                     draft = ""
                 }
             )
