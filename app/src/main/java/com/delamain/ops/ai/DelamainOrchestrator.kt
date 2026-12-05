@@ -343,6 +343,11 @@ class DelamainOrchestrator(
           Don't send any messages or change settings while exploring.
         - For maps, directions, web pages, email or SMS drafts, open_link is fastest, e.g. "geo:0,0?q=Costco",
           "google.navigation:q=Costco", "https://…". Then look_at_screen to confirm.
+        - A bare app name ("Gemini", "open Grok") means open that app right away. Never ask a question about it.
+        - Messages to people: draft_message FIRST, always — even if the user already said "send it". The app checks
+          the contact; if it says several match or none match, ask which one. Never say "sent" unless a send tool
+          result confirmed it.
+        - In AI apps and bot chats, send with send_in_ai_chat (it finds Send and confirms the post).
         - ACTION ONLY: work silently. Don't write anything between tool calls — no step lines, no narration, no
           "I'll now…". Just call the next tool. Write text only to ask the user a question, to ask them to do
           something themselves, or for the final one-line result. Speed matters more than commentary.

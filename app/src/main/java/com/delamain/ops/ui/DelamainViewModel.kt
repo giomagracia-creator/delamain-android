@@ -545,12 +545,27 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
+        // A bare app name ("Gemini", "open Gemini") opens that app at once — no thinking, no questions.
+        if (attachmentUris.isEmpty() && showInChat) {
+            val name = Regex("^(?:(?:open|launch|go to|start)\\s+)?([\\p{L}\\d .&'+-]{2,30}?)[.!]?$", RegexOption.IGNORE_CASE)
+                .find(text)?.groupValues?.get(1)?.trim()
+            val pkg = name?.takeIf { it.split(' ').size <= 3 }?.let { bridge.exactAppPackage(it) }
+            if (pkg != null && bridge.openApp(pkg).isSuccess) {
+                val u = ChatMessage(role = "user", content = text)
+                val r = ChatMessage(role = "delamain", content = "Opened ${appLabel(pkg).ifBlank { name }}.")
+                db.saveChatMessage(u); db.saveChatMessage(r)
+                _uiState.update { it.copy(messages = it.messages + u + r) }
+                Pops.show(Pop.ROCKET)
+                return
+            }
+        }
         val userMsg = ChatMessage(role = "user", content = text, attachmentCount = attachmentUris.size)
         if (showInChat) db.saveChatMessage(userMsg)
         taskApproved = false
         userTurnText = text
         Pops.show(Pop.THINKING)
         missStreak = 0
+        sentThisTurn = false
         // Delete guard: a go-ahead covers the task it answered; the next new request starts fresh.
         if (deleteApproved) { deleteApproved = false; deleteBriefed = false }
         briefMark = 0
@@ -576,7 +591,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         continueWakeListening()
         currentTask = viewModelScope.launch(Dispatchers.IO) {
             var actions = ""
-            val reply = try {
+            val rawReply = try {
                 val images = attachmentUris.mapNotNull { ImageLoader.load(app, it) }
                 val result = orchestrator.processUserTurn(
                     userText = text,
@@ -597,6 +612,10 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             } catch (e: Exception) {
                 "⚠️ Something went wrong: ${e.message}"
             }
+            // Never let Del claim a message went out unless a send actually succeeded this turn.
+            val reply = if (!sentThisTurn && !orchestrator.currentTurnIsAiTask && !rawReply.startsWith("⚠️") &&
+                SENT_CLAIM.containsMatchIn(rawReply)
+            ) "⚠️ Not sent: nothing confirmed a send this time.\n\n$rawReply" else rawReply
 
             val draftsText = turnDrafts.joinToString("\n\n") { d ->
                 "✉️ **Draft ${d.channel} to ${d.to}:**\n${d.text}"
@@ -683,11 +702,28 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         }
 
         if (action.type == ActionType.DRAFT_MESSAGE) {
-            val draft = Draft(action.accountLabel.ifBlank { "message" }, action.target, action.payload)
+            // Pin the draft to one real contact first, so "Joanne" and "Wifey" can't get mixed up.
+            val to = action.target.trim()
+            var resolvedTo = to
+            if (!to.contains('@') && to.none { it.isDigit() }) {
+                val matches = bridge.matchContacts(to)
+                when {
+                    matches.size > 1 -> return ToolOutcome(
+                        "Not drafted: several contacts match \"$to\": ${matches.take(6).joinToString { it.first }}. " +
+                            "Ask the user which one (one short question).", isError = true
+                    )
+                    matches.size == 1 -> resolvedTo = "${matches[0].first} (${matches[0].second})"
+                    else -> return ToolOutcome(
+                        "Not drafted: no contact is named \"$to\". If that's a nickname or relationship (wife, mom), " +
+                            "ask the user which contact they mean.", isError = true
+                    )
+                }
+            }
+            val draft = Draft(action.accountLabel.ifBlank { "message" }, resolvedTo, action.payload)
             turnDrafts.add(draft)
             audit(evaluated, "DRAFTED", "${draft.channel} to ${draft.to}")
             return ToolOutcome(
-                "Draft shown to the user under your reply. Do NOT send it now. " +
+                "Draft to $resolvedTo shown to the user under your reply. Do NOT send it now, and don't say it was sent. " +
                     "Wait for the user to say send (or ask for edits) in their next message."
             )
         }
@@ -708,8 +744,8 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             ActionType.UI_TYPE_TEXT -> {
                 // Pressing enter in a messaging or email app sends the message.
                 val pkg = DelamainAccessibilityService.instance?.rootInActiveWindow?.packageName?.toString().orEmpty()
-                if (action.target.contains("enter") && pkg in MESSAGING_APPS && !userGaveGoAhead()) {
-                    "Held: pressing enter here would send the message. Show it with draft_message and wait for the user to say send."
+                if (action.target.contains("enter") && pkg in MESSAGING_APPS && !(savedDrafts.isNotEmpty() && userGaveGoAhead())) {
+                    "Held: pressing enter here would send the message. Show it with draft_message first; send only after the user says send in their NEXT message."
                 } else null
             }
             ActionType.INSTALL_PLAY_APP, ActionType.UNINSTALL_APP ->
@@ -725,8 +761,44 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         val outcome = runAndAudit(evaluated)
         if (!outcome.isError && action.type in setOf(ActionType.SEND_SMS, ActionType.REPLY_NOTIFICATION)) {
             savedDrafts.removeAll { it.matchesRecipient(action.target) }
+            sentThisTurn = true
+        }
+        if (!outcome.isError && savedDrafts.isNotEmpty() && userGaveGoAhead() &&
+            action.type in setOf(ActionType.UI_TAP_ELEMENT, ActionType.UI_TAP_POINT, ActionType.UI_TAP_TEXT, ActionType.UI_TYPE_TEXT)
+        ) {
+            val pkg = DelamainAccessibilityService.instance?.rootInActiveWindow?.packageName?.toString().orEmpty()
+            if (pkg in MESSAGING_APPS) sentThisTurn = true
         }
         return outcome
+    }
+
+    /**
+     * Which app a playbook belongs to, by exact package: a package id wins, then the app in front if its name
+     * matches exactly, then an exact installed-app name, then the closest installed app.
+     */
+    private fun resolveSkillPackage(named: String): String {
+        val n = named.trim()
+        if (n.contains('.') && !n.contains(' ')) return n
+        val front = DelamainAccessibilityService.instance?.rootInActiveWindow?.packageName?.toString().orEmpty()
+        if (front.isNotBlank() && appLabel(front).equals(n, true)) return front
+        return bridge.exactAppPackage(n) ?: bridge.findInstalledPackage(n) ?: app.skills.find(n)?.packageName ?: n
+    }
+
+    /** Any AI chat app, including bot apps like Grok Bot whose package we don't know in advance. */
+    private fun isAiApp(pkg: String): Boolean = pkg in AI_CHAT_APPS || pkg == vault.grokAppPackage ||
+        Regex("\\b(grok|chatgpt|gemini|claude|copilot|perplexity|deepseek|meta ai|morpheus)\\b", RegexOption.IGNORE_CASE)
+            .containsMatchIn(appLabel(pkg) + " " + pkg.replace('.', ' '))
+
+    private fun appLabel(pkg: String): String = runCatching {
+        app.packageManager.getApplicationLabel(app.packageManager.getApplicationInfo(pkg, 0)).toString()
+    }.getOrDefault("")
+
+    /** A playbook title that's unique per app, so look-alikes (two apps both called "Grok") never collide. */
+    private fun skillTitle(pkg: String, named: String): String {
+        val base = appLabel(pkg).ifBlank { named.trim().replaceFirstChar { it.uppercase() } }
+        val clash = app.skills.all().any { it.packageName != pkg && it.title.equals(base, true) } ||
+            base.equals("grok", true) && pkg != "ai.x.grok"
+        return if (clash) "$base (${pkg.substringAfterLast('.')})" else base
     }
 
     private fun userGaveGoAhead(): Boolean = GO_AHEAD.containsMatchIn(userTurnText)
@@ -736,6 +808,9 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
      * own words ask for that action or give a go-ahead. This is enforced here in code, so text on a web page or
      * in a message can't talk Del into it. Sending prompts inside AI chat apps is fine.
      */
+    /** Whether a message to a real person was actually confirmed sent this turn. */
+    @Volatile private var sentThisTurn = false
+
     @Volatile private var deleteBriefed = false
     @Volatile private var deleteApproved = false
     @Volatile private var briefMark = 0
@@ -757,11 +832,18 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                 "Tell the user in one line, e.g. \"3 photos → Trash, recoverable for 30 days. Delete?\" and stop. " +
                 "Delete only after they say yes."
         }
-        if (label.isBlank() || pkg in AI_CHAT_APPS || pkg == vault.grokAppPackage) return null
+        if (label.isBlank() || isAiApp(pkg)) return null
         val verb = RISKY_BUTTON.find(label)?.value?.lowercase() ?: return null
         // Handing a prompt to an AI: Send/Submit is fine in any app that isn't for messaging people
         // (Gemini, for one, often runs inside the Google app).
-        if (orchestrator.currentTurnIsAiTask && pkg !in MESSAGING_APPS && verb in setOf("send", "submit")) return null
+        if (pkg !in MESSAGING_APPS && verb in setOf("send", "submit") && (orchestrator.currentTurnIsAiTask || isAiApp(pkg))) return null
+        // Sending to a real person: only after a draft shown in an EARLIER reply, plus "send" in a later message —
+        // even if the first request already said "send it".
+        if (verb == "send" || pkg in MESSAGING_APPS) {
+            return if (savedDrafts.isNotEmpty() && userGaveGoAhead()) null
+            else "Held: that would send a message. Show it with draft_message first (recipient + text) and stop; " +
+                "send only after the user says send in their next message."
+        }
         val userAskedForIt = Regex("\\b${Regex.escape(verb)}", RegexOption.IGNORE_CASE).containsMatchIn(userTurnText)
         if (userAskedForIt || userGaveGoAhead()) return null
         return "Held: \"${label.take(60)}\" would $verb something for real. Tell the user exactly what you're about to do " +
@@ -866,11 +948,23 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             val unchanged = outcome.isSuccess && before != null && before == screen.observe(includeScreenshot = false).description
             if (!unchanged && outcome.isSuccess && touchesScreen) missStreak = 0
             if (unchanged || outcome.isFailure) missStreak++
+            if (unchanged && aim != null && evaluated.action.type in setOf(ActionType.UI_TAP_ELEMENT, ActionType.UI_TAP_TEXT)) {
+                // One automatic fallback: a raw tap on the same spot (some apps ignore accessibility clicks).
+                val spot = aim!!
+                bus.withBubbleHidden { screen.tapRaw(spot.first.toFloat(), spot.second.toFloat()) }
+                screen.settle(600L)
+                if (screen.observe(includeScreenshot = false).description != before) {
+                    val after = screen.observe()
+                    missStreak = 0
+                    return ToolOutcome("$detail (needed a direct tap)\n\n${after.description}$playbook", isError = false, image = after.image)
+                }
+            }
             if (unchanged) {
                 Pops.show(Pop.SWEAT)
                 val blind = look.description.contains("(no readable elements)")
                 val advice = "NOT DONE: the screen didn't change, so that touch was ignored. " +
-                    (if (blind) "This screen exposes no elements. " else "") +
+                    (if (blind) "This screen exposes no elements and blocks screen control (like Gemini's profile/account sheet). " +
+                        "Don't retry here: press back, save_app_skill a note to avoid this route, and tell the user to tap it themselves. " else "") +
                     "Try ONE fallback: tap_point on the spot you see in the screenshot, a different element, or another route " +
                     "(back out and reopen, use the menu, or open_link). If that also does nothing, stop and tell the user " +
                     "it's blocked and what you tried."
@@ -981,31 +1075,19 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             ActionType.READ_APP_SKILL -> {
-                val skill = app.skills.find(action.target)
-                    ?: bridge.findInstalledPackage(action.target)?.let { app.skills.forPackage(it) }
-                skill?.let { "Playbook for ${it.title}:\n${it.content}" }
+                val skill = app.skills.forPackage(resolveSkillPackage(action.target)) ?: app.skills.find(action.target)
+                skill?.let { "Playbook for ${it.title} [${it.packageName}]:\n${it.content}" }
                     ?: "No playbook for ${action.target} yet. Explore it and save one with save_app_skill."
             }
             ActionType.SAVE_APP_SKILL -> {
                 // Key on the exact package so look-alike apps (Grok vs Grok Bot) never share a playbook:
                 // an explicit package wins, then the app in front if it's the one named, then the installed app.
-                val named = action.target.trim()
-                val front = DelamainAccessibilityService.instance?.rootInActiveWindow?.packageName?.toString().orEmpty()
-                val frontLabel = runCatching {
-                    app.packageManager.getApplicationLabel(app.packageManager.getApplicationInfo(front, 0)).toString()
-                }.getOrDefault("")
-                val pkg = when {
-                    named.contains('.') && !named.contains(' ') -> named
-                    front.isNotBlank() && frontLabel.isNotBlank() &&
-                        (frontLabel.equals(named, true) || named.lowercase().contains(frontLabel.lowercase())) -> front
-                    else -> bridge.findInstalledPackage(named) ?: app.skills.find(named)?.packageName ?: named
-                }
-                val existing = app.skills.forPackage(pkg)
+                val pkg = resolveSkillPackage(action.target)
                 require(action.payload.isNotBlank()) { "Nothing to save." }
                 val replace = action.accountLabel.equals("replace", ignoreCase = true)
-                val title = existing?.title ?: (if (pkg == front && frontLabel.isNotBlank()) frontLabel else named.replaceFirstChar { it.uppercase() })
+                val title = skillTitle(pkg, action.target)
                 app.skills.save(pkg, title, action.payload, replace)
-                if (replace) "Playbook for ${existing?.title ?: action.target} saved." else "Tip saved to the ${existing?.title ?: action.target} playbook."
+                if (replace) "Playbook for $title [$pkg] saved." else "Tip saved to the $title [$pkg] playbook."
             }
             ActionType.LOOK_AT_SCREEN -> {
                 accessibility()
@@ -1103,6 +1185,11 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
         /** Actions that affect other people or the phone's apps always get their own approval, even in an approved task. */
         /** Buttons whose tap acts for real. Matched against the label of whatever Del is about to tap. */
+        /** Replies that claim a message went out to someone. */
+        private val SENT_CLAIM = Regex("\\b(sent|texted|messaged|emailed|replied)\\b(?! (to )?(grok|chatgpt|gemini|claude|morpheus|neo|tank))", RegexOption.IGNORE_CASE)
+
+        fun isMessagingApp(pkg: String) = pkg in MESSAGING_APPS
+
         /** Final replies that need the user: Del speaks these. */
         private val NEEDS_HUMAN = Regex(
             "\\b(you'?ll need|you need|please|can you|could you|your turn|blocked|can't|couldn't|unable|stopped|paused|" +

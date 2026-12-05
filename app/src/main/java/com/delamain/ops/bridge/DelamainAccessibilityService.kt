@@ -31,6 +31,16 @@ class DelamainAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         runCatching { overlay = DelOverlay(this).also { it.start() } }
+        // Routines that came due while the phone was locked run right after you unlock.
+        runCatching {
+            registerReceiver(unlockReceiver, android.content.IntentFilter(android.content.Intent.ACTION_USER_PRESENT))
+        }
+    }
+
+    private val unlockReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
+            com.delamain.ops.data.RoutineReceiver.runPendingAfterUnlock(context)
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -55,6 +65,7 @@ class DelamainAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(unlockReceiver) }
         runCatching { overlay?.stop() }
         overlay = null
         super.onDestroy()

@@ -171,7 +171,26 @@ class RoutineReceiver : BroadcastReceiver() {
         val id = intent.getLongExtra("routine_id", -1)
         val r = routines.routines().firstOrNull { it.id == id } ?: return
         routines.schedule(r) // arm the next one
+        // Locked phone: screen work would fail. Hold the routine and run it as soon as you unlock.
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+        if (km.isKeyguardLocked) {
+            DelamainApp.instance.vault.setText("routine_pending", r.prompt)
+            notify(context, "Del routine waiting", "Unlock your phone and I'll run: ${r.prompt}")
+            return
+        }
         if (OverlayBus.brainAlive && OverlayBus.commands.tryEmit(OverlayCommand.SendText("(Scheduled routine) ${r.prompt}"))) return
         Routines.notify(context, "Del routine", "Tap to run: ${r.prompt}", "(Scheduled routine) ${r.prompt}")
+    }
+
+    companion object {
+        /** Called when the phone is unlocked: runs a routine that was waiting for it. */
+        fun runPendingAfterUnlock(context: Context) {
+            val vault = DelamainApp.instance.vault
+            val prompt = vault.text("routine_pending").takeIf { it.isNotBlank() } ?: return
+            vault.setText("routine_pending", "")
+            val text = "(Scheduled routine, delayed until unlock) $prompt"
+            if (OverlayBus.brainAlive && OverlayBus.commands.tryEmit(OverlayCommand.SendText(text))) return
+            Routines.notify(context, "Del routine", "Tap to run: $prompt", text)
+        }
     }
 }

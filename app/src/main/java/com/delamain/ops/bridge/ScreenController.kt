@@ -279,6 +279,56 @@ class ScreenController(private val service: DelamainAccessibilityService) {
         note
     }
 
+    /**
+     * Sends what's typed in a chat (AI apps, bot chats): taps the Send button if one is exposed, else presses enter,
+     * else taps the bottom-right of the input row where Send lives. Verifies the input box emptied.
+     */
+    suspend fun sendInChat(): Result<String> = runCatching {
+        guardForeground().getOrThrow()
+        val root = service.rootInActiveWindow ?: error("Can't read the screen.")
+        val field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable } ?: firstEditable(root)
+        val typed = field?.text?.toString().orEmpty()
+        check(field == null || typed.isNotBlank()) { "The message box is empty; type the message first." }
+        fun sent(): Boolean {
+            val r = service.rootInActiveWindow ?: return false
+            val f = r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable } ?: firstEditable(r)
+            val now = f?.text?.toString().orEmpty()
+            return f == null || now.isBlank() || now != typed
+        }
+        // 1. A button labelled send/submit.
+        val sendNode = mutableListOf<AccessibilityNodeInfo>().also { out ->
+            fun visit(n: AccessibilityNodeInfo?) {
+                if (n == null) return
+                val label = "${n.text ?: ""} ${n.contentDescription ?: ""} ${n.viewIdResourceName ?: ""}".lowercase()
+                if (n.isVisibleToUser && Regex("\\b(send|submit)\\b|send_button|btn_send").containsMatchIn(label)) out.add(n)
+                for (i in 0 until n.childCount) visit(n.getChild(i))
+            }
+            visit(root)
+        }.firstOrNull()
+        if (sendNode != null) {
+            if (!clickNode(sendNode)) Rect().also { sendNode.getBoundsInScreen(it) }.let { gestureTap(it.exactCenterX(), it.exactCenterY(), false) }
+            delay(450)
+            if (sent()) return@runCatching "Sent (Send button). Message posted."
+        }
+        // 2. Enter key.
+        field?.let { f ->
+            if (f.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) {
+                delay(450)
+                if (sent()) return@runCatching "Sent (enter). Message posted."
+            }
+        }
+        // 3. Bottom-right of the input row, where chat apps put Send.
+        val m = service.resources.displayMetrics
+        val y = field?.let { f -> Rect().also { f.getBoundsInScreen(it) }.centerY().toFloat() } ?: (m.heightPixels * 0.93f)
+        val dp = m.density
+        for (x in listOf(m.widthPixels - 36 * dp, m.widthPixels - 64 * dp)) {
+            gestureTap(x, y, false)
+            delay(450)
+            if (sent()) return@runCatching "Sent (bottom-right tap). Message posted."
+        }
+        error("NOT SENT: Send didn't respond (button, enter and bottom-right tap all tried). Ask the user to tap Send.")
+    }
+
     fun globalAction(name: String): Result<String> = runCatching {
         val action = when (name.lowercase()) {
             "back" -> AccessibilityService.GLOBAL_ACTION_BACK
@@ -305,6 +355,9 @@ class ScreenController(private val service: DelamainAccessibilityService) {
         }
         return false
     }
+
+    /** A direct gesture tap at screen pixels (fallback when an app ignores accessibility clicks). */
+    fun tapRaw(x: Float, y: Float): Boolean = gestureTap(x, y, false)
 
     private fun gestureTap(x: Float, y: Float, longPress: Boolean): Boolean =
         dispatch(Path().apply { moveTo(x, y) }, if (longPress) 650L else 60L)

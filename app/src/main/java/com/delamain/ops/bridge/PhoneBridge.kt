@@ -87,6 +87,24 @@ class PhoneBridge(private val context: Context) {
         return lines.joinToString("\n")
     }
 
+    /** Every contact whose name contains [nameQuery]: display name to first number. */
+    fun matchContacts(nameQuery: String): List<Pair<String, String>> {
+        if (!hasPermission(Manifest.permission.READ_CONTACTS) || nameQuery.isBlank()) return emptyList()
+        return runCatching {
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER),
+                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
+                arrayOf("%${nameQuery.trim()}%"),
+                null
+            )?.use { c ->
+                val out = linkedMapOf<String, String>()
+                while (c.moveToNext()) { val n = c.getString(0).orEmpty(); if (n.isNotBlank() && n !in out) out[n] = c.getString(1).orEmpty() }
+                out.toList()
+            }.orEmpty()
+        }.getOrDefault(emptyList())
+    }
+
     fun lookupContactPhone(nameQuery: String): String? {
         if (!hasPermission(Manifest.permission.READ_CONTACTS) || nameQuery.isBlank()) return null
         return runCatching {
@@ -185,6 +203,19 @@ class PhoneBridge(private val context: Context) {
         }.getOrNull()
     }
 
+    /** Only an exact app-name match (no fuzzy guessing), for opening apps instantly from a bare name. */
+    fun exactAppPackage(appQuery: String): String? {
+        val query = normalizeAppName(appQuery.trim())
+        if (query.length < 2) return null
+        val pm = context.packageManager
+        fun launchable(pkg: String) = pm.getLaunchIntentForPackage(pkg) != null
+        KNOWN_APPS[query]?.firstOrNull { launchable(it) }?.let { return it }
+        return runCatching {
+            pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+                .firstOrNull { normalizeAppName(it.loadLabel(pm).toString()) == query }?.activityInfo?.packageName
+        }.getOrNull()
+    }
+
     private fun normalizeAppName(name: String): String =
         name.lowercase()
             .replace(Regex("^(google|samsung|microsoft|the|my)\\s+"), "")
@@ -199,6 +230,11 @@ class PhoneBridge(private val context: Context) {
             "Only web, map, email, SMS-compose, dialer and Play links can be opened."
         }
         val intent = Intent(Intent.ACTION_VIEW, parsed).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // Map links go straight to Google Maps so no "Open with Maps / Uber" chooser appears.
+        if (scheme == "geo" || scheme == "google.navigation") {
+            val maps = "com.google.android.apps.maps"
+            if (context.packageManager.getLaunchIntentForPackage(maps) != null) intent.setPackage(maps)
+        }
         context.startActivity(intent)
         "Opened $uri"
     }
