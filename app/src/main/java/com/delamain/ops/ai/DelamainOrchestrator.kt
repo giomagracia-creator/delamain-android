@@ -33,6 +33,8 @@ class DelamainOrchestrator(
     private val extras: DelExtras
 ) {
 
+    private val fastPilot = FastPilot(client, vault)
+
     @Volatile private var lastTurnWasAiTask = false
     /** True while the current turn is a hand-off to another AI app (read by the tap guard). */
     @Volatile var currentTurnIsAiTask = false
@@ -70,7 +72,7 @@ class DelamainOrchestrator(
         val available = connectors.connected()
         val active = available.filter { c -> mentions(userText, c.name) }.map { it.id }.toMutableSet()
         val tools = kotlinx.serialization.json.JsonArray(
-            DelamainTools.definitions + extras.definitions + (if (available.isEmpty()) emptyList() else listOf(useConnectorTool(available)))
+ DelamainTools.definitions + extras.definitions + listOf(FAST_TOOL) + (if (available.isEmpty()) emptyList() else listOf(useConnectorTool(available)))
         )
         var model = vault.claudeModel
         var connectorWarning = ""
@@ -146,6 +148,11 @@ class DelamainOrchestrator(
 
             conversation.add(ClaudeClient.assistantMessage(turn.rawAssistantContent))
             val results = turn.toolCalls.map { call ->
+                if (call.name == "do_on_screen") {
+                    val out = fastPilot.run(call.input["goal"]?.toString()?.trim('"').orEmpty(), handler, onProgress)
+                    actionLog.add("${if (out.output.startsWith("FAST LOOP DONE")) "✓" else "↗"} do_on_screen: ${out.output.lineSequence().first().take(90)}")
+                    return@map out.copy(id = call.id)
+                }
                 if (call.name in extras.names) {
                     val out = extras.handle(call.name, call.input)
                         ?: ToolResult(call.id, "Unknown tool.", true, null)
@@ -351,6 +358,8 @@ class DelamainOrchestrator(
           the contact; if it says several match or none match, ask which one. Never say "sent" unless a send tool
           result confirmed it.
         - In AI apps and bot chats, send with send_in_ai_chat (it finds Send and confirms the post).
+        - Routine multi-step tapping (settings, finding a screen, simple forms): use do_on_screen with a concrete
+          goal. If it hands back (ESCALATED), take over from the screenshot it returns.
         - ACTION ONLY: work silently. Don't write anything between tool calls — no step lines, no narration, no
           "I'll now…". Just call the next tool. Write text only to ask the user a question, to ask them to do
           something themselves, or for the final one-line result. Speed matters more than commentary.
@@ -417,6 +426,26 @@ class DelamainOrchestrator(
         """
 
         private const val FALLBACK_MODEL = "claude-haiku-5-5"
+
+        /** Hands plain on-screen navigation to the fast Haiku loop. */
+        private val FAST_TOOL = kotlinx.serialization.json.buildJsonObject {
+            put("name", kotlinx.serialization.json.JsonPrimitive("do_on_screen"))
+            put("description", kotlinx.serialization.json.JsonPrimitive(
+                "Fast autopilot for multi-step on-screen navigation (settings, finding a screen or button, filling simple " +
+                    "fields). A quick model taps step by step and hands back when done or stuck (with a screenshot). " +
+                    "Prefer it for routine tap work; keep messaging, AI hand-offs, drafts and judgment calls yourself."
+            ))
+            put("input_schema", kotlinx.serialization.json.buildJsonObject {
+                put("type", kotlinx.serialization.json.JsonPrimitive("object"))
+                put("properties", kotlinx.serialization.json.buildJsonObject {
+                    put("goal", kotlinx.serialization.json.buildJsonObject {
+                        put("type", kotlinx.serialization.json.JsonPrimitive("string"))
+                        put("description", kotlinx.serialization.json.JsonPrimitive("Concrete screen goal, e.g. Turn on Do Not Disturb until 7am"))
+                    })
+                })
+                put("required", kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.JsonPrimitive("goal"))))
+            })
+        }
 
         /** Names of AI platforms, their bots and modes. A match turns on the delegation protocol. */
         private val AI_PLATFORM = Regex(

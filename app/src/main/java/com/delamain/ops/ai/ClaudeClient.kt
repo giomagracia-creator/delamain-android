@@ -83,7 +83,7 @@ class ClaudeClient {
                         put("cache_control", buildJsonObject { put("type", "ephemeral") })
                     })
                 })
-                put("tools", if (mcpServers.isEmpty()) tools else JsonArray(tools + mcpServers.map { s ->
+                if (tools.isNotEmpty() || mcpServers.isNotEmpty()) put("tools", if (mcpServers.isEmpty()) tools else JsonArray(tools + mcpServers.map { s ->
                     buildJsonObject {
                         put("type", "mcp_toolset")
                         put("mcp_server_name", s.name)
