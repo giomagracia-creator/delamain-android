@@ -20,6 +20,17 @@ class SkillStore(context: Context) {
 
     init {
         seedBuiltIns()
+        addFixedNotes()
+    }
+
+    /** Adds Del's built-in route notes to existing playbooks once (they never overwrite what the user learned). */
+    private fun addFixedNotes() {
+        FIXED_NOTES.forEach { (pkg, title, note) ->
+            val f = File(dir, fileName(pkg))
+            val marker = note.substringBefore(':')
+            if (!f.exists()) f.writeText("# $title\npackage: $pkg\n\n## Learned\n- $note\n")
+            else if (!f.readText().contains(marker)) f.appendText("- $note\n")
+        }
     }
 
     fun all(): List<AppSkill> =
@@ -139,3 +150,12 @@ class SkillStore(context: Context) {
         )
     }
 }
+
+private val FIXED_NOTES = listOf(
+    Triple("com.anthropic.claude", "Claude",
+        "Open a chat by name: use the sidebar → Recents (e.g. Delamain Ops). Never pick it from the Code tab list — that opens the wrong session."),
+    Triple("com.anthropic.claude", "Claude",
+        "Connectors screen: Settings → Connectors opens a blank black page. Don't go there; back out and use Del's Brain → Connectors instead."),
+    Triple("com.google.android.apps.bard", "Gemini",
+        "Profile sheet: the account/profile sheet blocks screen control (no elements, taps ignored). Back out; ask the user to switch accounts themselves.")
+)

@@ -28,6 +28,8 @@ class ScreenController(private val service: DelamainAccessibilityService) {
     private data class Element(val node: AccessibilityNodeInfo, val bounds: Rect)
 
     private val elements = mutableMapOf<Int, Element>()
+    /** Average brightness (0..1) of the last screenshot, to spot blank/black broken pages. */
+    @Volatile private var lastBrightness = 1f
     /** Real display pixels per screenshot pixel. */
     private var scale = 1f
 
@@ -52,6 +54,10 @@ class ScreenController(private val service: DelamainAccessibilityService) {
             if (image == null && includeScreenshot) appendLine("(Screenshot unavailable — this app may block screenshots. Use the element list.)")
             appendLine("Elements (use the [number] with tap_element; coordinates are screenshot pixels):")
             append(list.ifBlank { "(no readable elements)" })
+            if (image != null && lastBrightness < 0.04f && list.lines().count { it.startsWith("[") } <= 2) {
+                append("\n⚠️ BLANK SCREEN: this page is black/empty (a broken screen, e.g. Claude app Settings → Connectors). " +
+                    "Don't tap around: press back once, then use another route (for connectors use Del's own Brain → Connectors).")
+            }
         }
         return ScreenObservation(description, image)
     }
@@ -86,6 +92,21 @@ class ScreenController(private val service: DelamainAccessibilityService) {
         val scaled = if (scale > 1f) {
             Bitmap.createScaledBitmap(bitmap, (bitmap.width / scale).toInt(), (bitmap.height / scale).toInt(), true)
         } else bitmap
+        lastBrightness = runCatching {
+            var sum = 0f; var n = 0
+            val stepX = maxOf(1, scaled.width / 24); val stepY = maxOf(1, scaled.height / 48)
+            var y = 0
+            while (y < scaled.height) {
+                var x = 0
+                while (x < scaled.width) {
+                    val c = scaled.getPixel(x, y)
+                    sum += (((c shr 16) and 255) + ((c shr 8) and 255) + (c and 255)) / 765f
+                    n++; x += stepX
+                }
+                y += stepY
+            }
+            if (n == 0) 1f else sum / n
+        }.getOrDefault(1f)
         val out = ByteArrayOutputStream()
         scaled.compress(Bitmap.CompressFormat.JPEG, 70, out)
         return ImageAttachment("image/jpeg", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP))
@@ -354,6 +375,31 @@ class ScreenController(private val service: DelamainAccessibilityService) {
             hops++
         }
         return false
+    }
+
+    /** If an "Open with" chooser is up, picks [preferred] (e.g. Maps) and then "Just once". Returns what it did. */
+    suspend fun resolveChooser(preferred: String): String? {
+        val root = service.rootInActiveWindow ?: return null
+        val pkg = root.packageName?.toString().orEmpty()
+        if (!(pkg == "android" || pkg.contains("intentresolver") || pkg.contains("resolver"))) return null
+        fun find(r: AccessibilityNodeInfo, label: Regex): AccessibilityNodeInfo? {
+            val t = "${r.text ?: ""} ${r.contentDescription ?: ""}"
+            if (r.isVisibleToUser && label.containsMatchIn(t)) return r
+            for (i in 0 until r.childCount) r.getChild(i)?.let { c -> find(c, label)?.let { return it } }
+            return null
+        }
+        fun clickUp(n: AccessibilityNodeInfo): Boolean {
+            var cur: AccessibilityNodeInfo? = n
+            while (cur != null) { if (cur.isClickable) return cur.performAction(AccessibilityNodeInfo.ACTION_CLICK); cur = cur.parent }
+            return false
+        }
+        val app = find(root, Regex("\\b${Regex.escape(preferred)}\\b", RegexOption.IGNORE_CASE)) ?: return "Chooser open, but no $preferred option."
+        clickUp(app)
+        delay(400)
+        val r2 = service.rootInActiveWindow ?: return "Picked $preferred."
+        find(r2, Regex("just once|only once", RegexOption.IGNORE_CASE))?.let { clickUp(it) }
+        delay(500)
+        return "Chooser: picked $preferred → Just once."
     }
 
     /** Every visible piece of text on screen, top to bottom, untruncated (for copying an AI's full answer). */

@@ -357,6 +357,9 @@ class DelamainOrchestrator(
         - Messages to people: draft_message FIRST, always — even if the user already said "send it". The app checks
           the contact; if it says several match or none match, ask which one. Never say "sent" unless a send tool
           result confirmed it.
+        - Report only what a tool result AND the screen confirm. Device controls (garage/MyQ, lights, locks): after
+          tapping, look at the state the app shows and report that ("Garage shows Closing"), never an assumption.
+          After any send, check the message appears in the conversation before saying it went.
         - In AI apps and bot chats, send with send_in_ai_chat (it finds Send and confirms the post).
         - Routine multi-step tapping (settings, finding a screen, simple forms): use do_on_screen with a concrete
           goal. If it hands back (ESCALATED), take over from the screenshot it returns.

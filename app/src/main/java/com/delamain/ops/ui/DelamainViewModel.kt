@@ -292,6 +292,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
     init {
         _uiState.update { it.copy(earsReady = ears.modelsReady(), accurateReady = ears.accurateReady()) }
+        markIssuesFixedByUpdate()
         viewModelScope.launch {
             uiState.map { it.liveConversation to (it.isBusy && vault.wakeWordWhileWorking) }
                 .distinctUntilChanged()
@@ -566,6 +567,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         Pops.show(Pop.THINKING)
         missStreak = 0
         sentThisTurn = false
+        lastTouchUnverified = false
         // Delete guard: a go-ahead covers the task it answered; the next new request starts fresh.
         if (deleteApproved) { deleteApproved = false; deleteBriefed = false }
         briefMark = 0
@@ -615,7 +617,10 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             // Never let Del claim a message went out unless a send actually succeeded this turn.
             val reply = if (!sentThisTurn && !orchestrator.currentTurnIsAiTask && !rawReply.startsWith("⚠️") &&
                 SENT_CLAIM.containsMatchIn(rawReply)
-            ) "⚠️ Not sent: nothing confirmed a send this time.\n\n$rawReply" else rawReply
+            ) "⚠️ Not sent: nothing confirmed a send this time.\n\n$rawReply"
+            else if (lastTouchUnverified && !rawReply.startsWith("⚠️") && DONE_CLAIM.containsMatchIn(rawReply))
+                "⚠️ Not confirmed: my last tap didn't change the screen, so check it yourself.\n\n$rawReply"
+            else rawReply
 
             val draftsText = turnDrafts.joinToString("\n\n") { d ->
                 "✉️ **Draft ${d.channel} to ${d.to}:**\n${d.text}"
@@ -808,6 +813,9 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
      * own words ask for that action or give a go-ahead. This is enforced here in code, so text on a web page or
      * in a message can't talk Del into it. Sending prompts inside AI chat apps is fine.
      */
+    /** True when Del's most recent touch didn't visibly change anything (so "done" isn't confirmed). */
+    @Volatile private var lastTouchUnverified = false
+
     /** Whether a message to a real person was actually confirmed sent this turn. */
     @Volatile private var sentThisTurn = false
 
@@ -946,7 +954,8 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             } else ""
             // Verify: a touch only counts as done if the screen changed.
             val unchanged = outcome.isSuccess && before != null && before == screen.observe(includeScreenshot = false).description
-            if (!unchanged && outcome.isSuccess && touchesScreen) missStreak = 0
+            if (!unchanged && outcome.isSuccess && touchesScreen) { missStreak = 0; lastTouchUnverified = false }
+            if (unchanged) lastTouchUnverified = true
             if (unchanged || outcome.isFailure) missStreak++
             if (unchanged && aim != null && evaluated.action.type in setOf(ActionType.UI_TAP_ELEMENT, ActionType.UI_TAP_TEXT)) {
                 // One automatic fallback: a raw tap on the same spot (some apps ignore accessibility clicks).
@@ -1049,7 +1058,15 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                 append = action.target.contains("append"),
                 pressEnter = action.target.contains("enter")
             ).getOrThrow()
-            ActionType.OPEN_LINK -> bridge.openLink(action.target).getOrThrow()
+            ActionType.OPEN_LINK -> {
+                val opened = bridge.openLink(action.target).getOrThrow()
+                // An "Open with Maps / Uber" chooser blocks directions: pick Maps → Just once automatically.
+                val t = action.target.lowercase()
+                if (t.startsWith("geo:") || t.startsWith("google.navigation") || t.contains("maps")) {
+                    kotlinx.coroutines.delay(800)
+                    DelamainAccessibilityService.instance?.screen?.resolveChooser("Maps")?.let { "$opened $it" } ?: opened
+                } else opened
+            }
             ActionType.DRAFT_MESSAGE -> "Draft recorded."
             ActionType.LOG_FEEDBACK -> {
                 val kind = if (action.target.lowercase().startsWith("issue")) "issue" else "lesson"
@@ -1125,6 +1142,26 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     }
 
     /** Marks a logged issue as fixed (kept in the log, no longer shown to Del as open). */
+    /**
+     * After an update, closes logged issues this version fixes (once), so the open list stays accurate.
+     * Each is marked so it can be reopened if it happens again.
+     */
+    private fun markIssuesFixedByUpdate() {
+        val version = com.delamain.ops.BuildConfig.VERSION_NAME
+        if (vault.text("issues_closed_for") == version) return
+        vault.setText("issues_closed_for", version)
+        val fixed = listOf(
+            "\\bsent\\b", "send button", "morpheus", "bare app", "gemini\" ", "opens? the app", "recipient", "joanne", "wifey",
+            "chooser", "google.navigation", "open with", "profile sheet", "myq", "garage", "verify", "connectors.*(blank|black)",
+            "black screen", "delamain ops", "recents", "code tab", "playbook for grok", "locked"
+        ).map { Regex(it, RegexOption.IGNORE_CASE) }
+        db.getMemories(limit = 300)
+            .filter { it.category == "issue" && !it.content.startsWith("✅") && !it.content.startsWith("🚫") }
+            .filter { m -> fixed.any { it.containsMatchIn(m.content) } }
+            .forEach { m -> db.updateMemory(m.id, "✅ ${m.content} (fix shipped in $version — reopen if it happens again)") }
+        refreshLocalStores()
+    }
+
     fun wontFixIssue(id: Long) {
         val note = db.getMemories(limit = 200).firstOrNull { it.id == id } ?: return
         db.updateMemory(id, "🚫 " + note.content.removePrefix("✅ ").removePrefix("🚫 "))
@@ -1185,6 +1222,9 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
         /** Actions that affect other people or the phone's apps always get their own approval, even in an approved task. */
         /** Buttons whose tap acts for real. Matched against the label of whatever Del is about to tap. */
+        /** Replies that claim an action worked. */
+        private val DONE_CLAIM = Regex("\\b(done|opened|closed|closing|opening|turned (on|off)|started|stopped|set|tapped|completed|is now|locked|unlocked)\\b", RegexOption.IGNORE_CASE)
+
         /** Replies that claim a message went out to someone. */
         private val SENT_CLAIM = Regex("\\b(sent|texted|messaged|emailed|replied)\\b(?! (to )?(grok|chatgpt|gemini|claude|morpheus|neo|tank))", RegexOption.IGNORE_CASE)
 
