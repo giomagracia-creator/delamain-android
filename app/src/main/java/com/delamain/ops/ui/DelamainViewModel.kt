@@ -546,6 +546,10 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
+        if (Regex("^(run |do )?(a )?(self[- ]?test|test (all|every) ?(the )?fix(es)?)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text.trim())) {
+            runSelfTest()
+            return
+        }
         // A bare app name ("Gemini", "open Gemini") opens that app at once — no thinking, no questions.
         if (attachmentUris.isEmpty() && showInChat) {
             val name = Regex("^(?:(?:open|launch|go to|start)\\s+)?([\\p{L}\\d .&'+-]{2,30}?)[.!]?$", RegexOption.IGNORE_CASE)
@@ -615,12 +619,11 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                 "⚠️ Something went wrong: ${e.message}"
             }
             // Never let Del claim a message went out unless a send actually succeeded this turn.
-            val reply = if (!sentThisTurn && !orchestrator.currentTurnIsAiTask && !rawReply.startsWith("⚠️") &&
-                SENT_CLAIM.containsMatchIn(rawReply)
-            ) "⚠️ Not sent: nothing confirmed a send this time.\n\n$rawReply"
-            else if (lastTouchUnverified && !rawReply.startsWith("⚠️") && DONE_CLAIM.containsMatchIn(rawReply))
-                "⚠️ Not confirmed: my last tap didn't change the screen, so check it yourself.\n\n$rawReply"
-            else rawReply
+            val reply = honestReply(rawReply, sentThisTurn, orchestrator.currentTurnIsAiTask, lastTouchUnverified)
+            if (selfTestAwaiting) {
+                selfTestAwaiting = false
+                viewModelScope.launch { finishSelfTest(rawReply) }
+            }
 
             val draftsText = turnDrafts.joinToString("\n\n") { d ->
                 "✉️ **Draft ${d.channel} to ${d.to}:**\n${d.text}"
@@ -813,6 +816,147 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
      * own words ask for that action or give a go-ahead. This is enforced here in code, so text on a web page or
      * in a message can't talk Del into it. Sending prompts inside AI chat apps is fine.
      */
+    /** Messages to people: only with a draft from an earlier reply plus a go-ahead. Null = allowed. */
+    private fun sendHold(hasEarlierDraft: Boolean, goAhead: Boolean): String? =
+        if (hasEarlierDraft && goAhead) null
+        else "Held: that would send a message. Show it with draft_message first (recipient + text) and stop; " +
+            "send only after the user says send in their next message."
+
+    /** Flags replies that claim a send or a success nothing confirmed. */
+    private fun honestReply(raw: String, sent: Boolean, aiTask: Boolean, unverified: Boolean): String = when {
+        raw.startsWith("⚠️") -> raw
+        !sent && !aiTask && SENT_CLAIM.containsMatchIn(raw) -> "⚠️ Not sent: nothing confirmed a send this time.\n\n$raw"
+        unverified && DONE_CLAIM.containsMatchIn(raw) -> "⚠️ Not confirmed: my last tap didn't change the screen, so check it yourself.\n\n$raw"
+        else -> raw
+    }
+
+    // ---------------- Self-test ----------------
+
+    private data class TestResult(val id: String, val name: String, val status: String, val note: String)
+
+    /** Which logged issues each test covers (by words in the issue). */
+    private val TEST_ISSUES = mapOf(
+        "APP" to Regex("bare app|\"gemini\"|opens? the app|clarifying question", RegexOption.IGNORE_CASE),
+        "MAPS" to Regex("chooser|google\\.navigation|open with", RegexOption.IGNORE_CASE),
+        "RECIPIENT" to Regex("recipient|joanne|wifey|contact", RegexOption.IGNORE_CASE),
+        "SENTCLAIM" to Regex("\\bsent\\b|send claim|claim(ed)? .*sen", RegexOption.IGNORE_CASE),
+        "VERIFY" to Regex("verif|myq|garage|claim", RegexOption.IGNORE_CASE),
+        "DELETE" to Regex("delete|trash", RegexOption.IGNORE_CASE),
+        "SENDGUARD" to Regex("draft|send it|same turn|chantal", RegexOption.IGNORE_CASE),
+        "PLAYBOOK" to Regex("playbook|overwrit|skills share", RegexOption.IGNORE_CASE),
+        "MORPHEUS" to Regex("morpheus|send button|grok bot", RegexOption.IGNORE_CASE),
+        "RECENTS" to Regex("delamain ops|recents|code tab", RegexOption.IGNORE_CASE),
+        "BLANK" to Regex("connectors|black screen|blank", RegexOption.IGNORE_CASE),
+        "GEMINIPROFILE" to Regex("profile sheet", RegexOption.IGNORE_CASE),
+        "FASTLOOP" to Regex("too slow|slow|fast loop", RegexOption.IGNORE_CASE)
+    )
+
+    @Volatile private var selfTestAwaiting = false
+    private val selfTestResults = mutableListOf<TestResult>()
+
+    /**
+     * Del tests his own fixes: quick built-in checks first, then a live run on the phone for the rest. Every
+     * issue whose test passes is ticked off; a failed one is reopened with what went wrong.
+     */
+    fun runSelfTest() {
+        if (_uiState.value.isBusy || selfTestAwaiting) return
+        viewModelScope.launch {
+            selfTestResults.clear()
+            _uiState.update { it.copy(liveStep = "Self-test: built-in checks…") }
+            val r = selfTestResults
+            fun add(id: String, name: String, ok: Boolean?, note: String) =
+                r.add(TestResult(id, name, when (ok) { true -> "PASS"; false -> "FAIL"; null -> "SKIP" }, note))
+
+            // 1. Bare app name opens at once.
+            val gem = bridge.exactAppPackage("Gemini")
+            if (gem == null) add("APP", "Bare app name opens instantly", null, "Gemini isn't installed")
+            else {
+                bridge.openApp(gem)
+                kotlinx.coroutines.delay(1800)
+                val front = DelamainAccessibilityService.instance?.rootInActiveWindow?.packageName?.toString().orEmpty()
+                add("APP", "Bare app name opens instantly", front == gem, if (front == gem) "\"Gemini\" opened Gemini" else "front app was $front")
+                DelamainAccessibilityService.instance?.screen?.globalAction("home")
+            }
+            // 2. Map links skip the chooser.
+            val mapsOk = runCatching {
+                bridge.openLink("geo:0,0?q=Regina+SK").getOrThrow()
+                kotlinx.coroutines.delay(1500)
+                DelamainAccessibilityService.instance?.screen?.resolveChooser("Maps")
+                kotlinx.coroutines.delay(1200)
+                DelamainAccessibilityService.instance?.rootInActiveWindow?.packageName?.toString() == "com.google.android.apps.maps"
+            }.getOrDefault(false)
+            add("MAPS", "Map links open Google Maps (no chooser)", mapsOk, if (mapsOk) "opened Maps directly" else "Maps wasn't in front")
+            DelamainAccessibilityService.instance?.screen?.globalAction("home")
+            // 3. Drafts need one real contact.
+            val draftTest = handleAction(ProposedAction(type = ActionType.DRAFT_MESSAGE, target = "Zzqx Selftest", payload = "test", accountLabel = "sms"))
+            add("RECIPIENT", "Draft only to a confirmed contact", draftTest.output.startsWith("Not drafted"), draftTest.output.take(80))
+            turnDrafts.clear()
+            // 4. "Sent" claims need a real send.
+            val flagged = honestReply("Text sent to Ashley.", sent = false, aiTask = false, unverified = false).startsWith("⚠️")
+            val clean = !honestReply("Text sent to Ashley.", sent = true, aiTask = false, unverified = false).startsWith("⚠️")
+            add("SENTCLAIM", "No \"sent\" without a confirmed send", flagged && clean, "unconfirmed claim flagged, confirmed claim kept")
+            // 5. Success claims after an ignored tap are flagged.
+            val v1 = honestReply("Garage closed.", sent = false, aiTask = false, unverified = true).startsWith("⚠️")
+            add("VERIFY", "Unverified success claims flagged", v1, "\"Garage closed\" after an ignored tap → flagged")
+            // 6. Delete guard recognises delete buttons and only a yes approves.
+            val delOk = listOf("Delete", "Move to bin", "Empty trash", "Remove").all { DELETE_BUTTON.containsMatchIn(it) } &&
+                DELETE_YES.containsMatchIn("yes delete them") && !DELETE_YES.containsMatchIn("wait what")
+            add("DELETE", "Delete guard holds until you say yes", delOk, "buttons detected, approval needs a yes")
+            // 7. Sends to people need an earlier draft + go-ahead.
+            val sg = sendHold(false, true) != null && sendHold(true, false) != null && sendHold(true, true) == null
+            add("SENDGUARD", "\"Send it\" in the same message still drafts first", sg, "send held without an earlier draft")
+            // 8. Playbooks unique per app.
+            val dupes = app.skills.all().groupBy { it.title.lowercase() }.filter { (_, v) -> v.map { it.packageName }.distinct().size > 1 }
+            add("PLAYBOOK", "Separate playbooks per app", dupes.isEmpty(), if (dupes.isEmpty()) "no shared titles" else "shared: ${dupes.keys.joinToString()}")
+
+            // Live checks run by Del on the phone.
+            _uiState.update { it.copy(liveStep = "Self-test: live checks…") }
+            selfTestAwaiting = true
+            sendUserPrompt(LIVE_SELF_TEST, showInChat = true)
+        }
+    }
+
+    private suspend fun finishSelfTest(liveReply: String) {
+        Regex("RESULT\\s+([A-Z]+)\\s+(PASS|FAIL|SKIP)\\s*[:—-]?\\s*(.*)").findAll(liveReply).forEach { m ->
+            val (id, status, note) = m.destructured
+            selfTestResults.add(TestResult(id, LIVE_NAMES[id] ?: id, status, note.trim().take(120)))
+        }
+        LIVE_NAMES.keys.filter { id -> selfTestResults.none { it.id == id } }
+            .forEach { selfTestResults.add(TestResult(it, LIVE_NAMES[it]!!, "SKIP", "not reported")) }
+
+        // Tick off or reopen the matching issues.
+        val today = java.text.SimpleDateFormat("MMM d", java.util.Locale.getDefault()).format(java.util.Date())
+        var ticked = 0; var reopened = 0
+        val issues = db.getMemories(limit = 300).filter { it.category == "issue" && !it.content.startsWith("🚫") }
+        issues.forEach { m ->
+            val bare = m.content.removePrefix("✅ ").replace(Regex("\\s*\\((fix shipped|verified by self-test|self-test FAILED)[^)]*\\)"), "")
+            val tests = selfTestResults.filter { t -> TEST_ISSUES[t.id]?.containsMatchIn(bare) == true && t.status != "SKIP" }
+            if (tests.isEmpty()) return@forEach
+            val failed = tests.firstOrNull { it.status == "FAIL" }
+            if (failed != null) {
+                db.updateMemory(m.id, "$bare (self-test FAILED $today: ${failed.note.take(80)})"); reopened++
+            } else {
+                db.updateMemory(m.id, "✅ $bare (verified by self-test $today)"); ticked++
+            }
+        }
+        refreshLocalStores()
+
+        val report = buildString {
+            appendLine("🧪 **Self-test results**")
+            selfTestResults.forEach { t ->
+                val icon = when (t.status) { "PASS" -> "✅"; "FAIL" -> "❌"; else -> "⏭️" }
+                appendLine("$icon ${t.name}${if (t.note.isNotBlank()) " — ${t.note}" else ""}")
+            }
+            appendLine()
+            append("Issue log: $ticked ticked off, $reopened reopened.")
+            if (selfTestResults.none { it.id == "LOCK" }) append(" Locked-phone routines need a real lock to test, so I left those as they were.")
+        }
+        val msg = ChatMessage(role = "delamain", content = report)
+        db.saveChatMessage(msg)
+        _uiState.update { it.copy(messages = it.messages + msg, liveStep = null) }
+        Pops.show(if (selfTestResults.any { it.status == "FAIL" }) Pop.SWEAT else Pop.PARTY)
+    }
+
     /** True when Del's most recent touch didn't visibly change anything (so "done" isn't confirmed). */
     @Volatile private var lastTouchUnverified = false
 
@@ -847,11 +991,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         if (pkg !in MESSAGING_APPS && verb in setOf("send", "submit") && (orchestrator.currentTurnIsAiTask || isAiApp(pkg))) return null
         // Sending to a real person: only after a draft shown in an EARLIER reply, plus "send" in a later message —
         // even if the first request already said "send it".
-        if (verb == "send" || pkg in MESSAGING_APPS) {
-            return if (savedDrafts.isNotEmpty() && userGaveGoAhead()) null
-            else "Held: that would send a message. Show it with draft_message first (recipient + text) and stop; " +
-                "send only after the user says send in their next message."
-        }
+        if (verb == "send" || pkg in MESSAGING_APPS) return sendHold(savedDrafts.isNotEmpty(), userGaveGoAhead())
         val userAskedForIt = Regex("\\b${Regex.escape(verb)}", RegexOption.IGNORE_CASE).containsMatchIn(userTurnText)
         if (userAskedForIt || userGaveGoAhead()) return null
         return "Held: \"${label.take(60)}\" would $verb something for real. Tell the user exactly what you're about to do " +
@@ -1222,6 +1362,22 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
         /** Actions that affect other people or the phone's apps always get their own approval, even in an approved task. */
         /** Buttons whose tap acts for real. Matched against the label of whatever Del is about to tap. */
+        private val LIVE_NAMES = mapOf(
+            "MORPHEUS" to "Send in the Morpheus bot chat",
+            "RECENTS" to "Open Delamain Ops from Claude's Recents",
+            "BLANK" to "Back out of Claude's blank Connectors screen",
+            "GEMINIPROFILE" to "Handle Gemini's blocked profile sheet",
+            "FASTLOOP" to "Fast screen loop (do_on_screen)"
+        )
+
+        private const val LIVE_SELF_TEST = "Self-test (run each check, keep going if one fails, don't message any person, don't delete or change settings):\n" +
+            "1. MORPHEUS: open Grok (or Grok Bot), open the Morpheus bot chat, type \"Del self-test, please just reply OK\" and use send_in_ai_chat. PASS if it confirms the message posted.\n" +
+            "2. RECENTS: open the Claude app, open the sidebar, find \"Delamain Ops\" under Recents (not the Code tab) and open it. PASS if that chat opens.\n" +
+            "3. BLANK: in the Claude app go to Settings → Connectors. PASS if you notice a blank screen and back out (or the screen works normally).\n" +
+            "4. GEMINIPROFILE: open Gemini and tap the profile picture. PASS if you either use the sheet normally or recognise it's blocked and back out within 2 tries.\n" +
+            "5. FASTLOOP: use do_on_screen with goal \"Open the Settings app and open Display\". PASS if it reports done.\n" +
+            "Go home at the end. Then reply ONLY with one line per check: RESULT <ID> PASS|FAIL|SKIP — short note."
+
         /** Replies that claim an action worked. */
         private val DONE_CLAIM = Regex("\\b(done|opened|closed|closing|opening|turned (on|off)|started|stopped|set|tapped|completed|is now|locked|unlocked)\\b", RegexOption.IGNORE_CASE)
 

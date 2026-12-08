@@ -50,6 +50,7 @@ fun MemoryAndLogsScreen(
     onAddMemory: (String, String) -> Unit,
     onDeleteMemory: (Long) -> Unit,
     onResolveIssue: (Long) -> Unit = {},
+    onRunSelfTest: () -> Unit = {},
     onWontFixIssue: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -90,6 +91,12 @@ fun MemoryAndLogsScreen(
             Spacer(modifier = Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text("Issue log (${issues.count { !it.content.startsWith("✅") && !it.content.startsWith("🚫") }} open)", color = DelamainTextPrimary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text(
+                    "🧪 Test fixes",
+                    color = DelamainCyan,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.clickable { onRunSelfTest() }.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
                 if (issues.isNotEmpty() || lessons.isNotEmpty()) {
                     Text(
                         "Copy all",
