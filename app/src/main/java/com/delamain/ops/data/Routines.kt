@@ -133,6 +133,30 @@ class Routines(private val context: Context, private val vault: SecureVault) {
 
         private const val CHANNEL = "delamain_nudges"
 
+        /** A notification that opens Android's Accessibility settings (to switch screen control on). */
+        fun notifySettings(context: Context, title: String, text: String) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                nm.createNotificationChannel(NotificationChannel(CHANNEL, "Del heads-ups", NotificationManager.IMPORTANCE_HIGH))
+            }
+            val open = PendingIntent.getActivity(
+                context, 4242,
+                Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val n = NotificationCompat.Builder(context, CHANNEL)
+                .setSmallIcon(R.drawable.ic_delamain_core)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(open)
+                .addAction(0, "Open Accessibility", open)
+                .setAutoCancel(true)
+                .build()
+            runCatching { nm.notify(4242, n) }
+        }
+
         /** Shows a heads-up notification; tapping opens Del (and runs [prompt] if given). */
         fun notify(context: Context, title: String, text: String, prompt: String? = null) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -171,6 +195,15 @@ class RoutineReceiver : BroadcastReceiver() {
         val id = intent.getLongExtra("routine_id", -1)
         val r = routines.routines().firstOrNull { it.id == id } ?: return
         routines.schedule(r) // arm the next one
+        // Screen control off: warn now (with a button to fix it) so the routine doesn't silently fail on screen steps.
+        val bridge = com.delamain.ops.bridge.BridgeStatus.accessibility(context)
+        if (bridge != com.delamain.ops.bridge.BridgeStatus.Level.ON) {
+            Routines.notifySettings(
+                context, "Del routine needs screen control",
+                "\"${r.prompt.take(60)}\" may need taps. Turn on Delamain App Automation Bridge in Accessibility" +
+                    (if (bridge == com.delamain.ops.bridge.BridgeStatus.Level.STUCK) " (switch it off and on)." else ".")
+            )
+        }
         // Locked phone: screen work would fail. Hold the routine and run it as soon as you unlock.
         val km = context.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
         if (km.isKeyguardLocked) {

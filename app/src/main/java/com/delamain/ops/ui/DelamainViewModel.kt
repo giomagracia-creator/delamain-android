@@ -599,8 +599,11 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             var actions = ""
             val rawReply = try {
                 val images = attachmentUris.mapNotNull { ImageLoader.load(app, it) }
+                val bridgeLevel = com.delamain.ops.bridge.BridgeStatus.accessibility(app)
+                if (bridgeLevel != com.delamain.ops.bridge.BridgeStatus.Level.ON && SCREEN_WORDS.containsMatchIn(text)) warnBridgeOff(bridgeLevel)
                 val result = orchestrator.processUserTurn(
-                    userText = text,
+                    userText = if (bridgeLevel == com.delamain.ops.bridge.BridgeStatus.Level.ON) text
+                        else "$text\n\n(App note, not from the user: ${bridgeOffMessage(bridgeLevel)})",
                     images = images,
                     recentPhoneDigest = bridge.buildLiveDeviceSnapshot(),
                     handler = ActionHandler { action -> handleAction(action) },
@@ -700,6 +703,14 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
      * once the user's newest message gives the go-ahead. Payments and security are blocked outright.
      */
     private suspend fun handleAction(action: ProposedAction): ToolOutcome {
+        // Screen work needs the Delamain App Automation Bridge running; fail fast with clear steps instead of trying.
+        if (action.type in SCREEN_ONLY) {
+            val level = com.delamain.ops.bridge.BridgeStatus.accessibility(app)
+            if (level != com.delamain.ops.bridge.BridgeStatus.Level.ON) {
+                warnBridgeOff(level)
+                return ToolOutcome(bridgeOffMessage(level), isError = true)
+            }
+        }
         val evaluated = PolicyEngine.evaluate(action)
         if (evaluated.tier == ActionTier.TIER_3_BLOCKED) {
             audit(evaluated, "BLOCKED", evaluated.policyReason)
@@ -816,6 +827,31 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
      * own words ask for that action or give a go-ahead. This is enforced here in code, so text on a web page or
      * in a message can't talk Del into it. Sending prompts inside AI chat apps is fine.
      */
+    private fun bridgeOffMessage(level: com.delamain.ops.bridge.BridgeStatus.Level): String =
+        if (level == com.delamain.ops.bridge.BridgeStatus.Level.STUCK)
+            "SCREEN CONTROL STUCK: the Delamain App Automation Bridge is switched on but Android hasn't started it. " +
+                "No screen tools will work. Stop screen work and tell the user: Settings → Accessibility → Installed apps → " +
+                "Delamain App Automation Bridge → switch it off and on again."
+        else
+            "SCREEN CONTROL OFF: the Delamain App Automation Bridge is off, so you can't see or tap the screen. Stop screen " +
+                "work and tell the user: Settings → Accessibility → Installed apps → Delamain App Automation Bridge → on " +
+                "(the banner in Del's chat opens it). Things that don't need the screen (texts, links, apps, connectors) still work."
+
+    private var lastBridgeWarnAt = 0L
+
+    /** Banner in the app, and a notification that opens Accessibility settings when you're elsewhere. */
+    private fun warnBridgeOff(level: com.delamain.ops.bridge.BridgeStatus.Level) {
+        val stuck = level == com.delamain.ops.bridge.BridgeStatus.Level.STUCK
+        val line = if (stuck) "Screen control is stuck: switch Delamain App Automation Bridge off and on in Accessibility."
+            else "Screen control is off: turn on Delamain App Automation Bridge in Accessibility so I can tap for you."
+        _uiState.update { it.copy(statusBanner = line) }
+        val now = System.currentTimeMillis()
+        if (now - lastBridgeWarnAt > 60_000 && !com.delamain.ops.bridge.OverlayBus.appVisible.value) {
+            lastBridgeWarnAt = now
+            com.delamain.ops.data.Routines.notifySettings(app, "Del can't control the screen", line)
+        }
+    }
+
     /** Messages to people: only with a draft from an earlier reply plus a go-ahead. Null = allowed. */
     private fun sendHold(hasEarlierDraft: Boolean, goAhead: Boolean): String? =
         if (hasEarlierDraft && goAhead) null
@@ -1449,6 +1485,18 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         )
 
         /** Actions after which Claude automatically gets a fresh screenshot. */
+        /** Actions that can't work without screen control. */
+        private val SCREEN_ONLY = setOf(
+            ActionType.LOOK_AT_SCREEN, ActionType.UI_TAP_TEXT, ActionType.UI_TYPE_TEXT, ActionType.UI_TAP_ELEMENT,
+            ActionType.UI_TAP_POINT, ActionType.UI_SWIPE, ActionType.UI_SCROLL, ActionType.UI_PRESS_BUTTON
+        )
+
+        /** Requests that probably need screen control (so the warning shows before Del starts). */
+        private val SCREEN_WORDS = Regex(
+            "\\b(tap|click|open|set|turn|alarm|timer|route|directions|navigate|garage|myq|check|scroll|look|screen|app|grok|chatgpt|gemini|claude|morpheus)\\b",
+            RegexOption.IGNORE_CASE
+        )
+
         private val LOOK_AFTER = setOf(
             ActionType.LOOK_AT_SCREEN, ActionType.OPEN_APP, ActionType.OPEN_LINK, ActionType.UI_TAP_TEXT, ActionType.UI_TYPE_TEXT,
             ActionType.UI_TAP_ELEMENT, ActionType.UI_TAP_POINT, ActionType.UI_SWIPE, ActionType.UI_SCROLL,
