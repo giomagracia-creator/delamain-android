@@ -69,9 +69,17 @@ class MainActivity : ComponentActivity() {
     companion object {
         /** A request to run when opened from a routine or heads-up notification. */
         const val EXTRA_PROMPT = "del_prompt"
+        /** Opens a tab directly: 0 Del, 1 Activity, 2 Brain. */
+        const val EXTRA_TAB = "del_tab"
+        /** Set by an intent; the tab row picks it up. */
+        val requestedTab = kotlinx.coroutines.flow.MutableStateFlow(-1)
     }
 
     private fun runPromptFrom(intent: android.content.Intent?) {
+        intent?.getIntExtra(EXTRA_TAB, -1)?.takeIf { it >= 0 }?.let { requestedTab.value = it; intent.removeExtra(EXTRA_TAB) }
+        if (intent?.data?.scheme == "delamain") {
+            requestedTab.value = when (intent.data?.host) { "brain", "connectors" -> 2; "activity" -> 1; else -> 0 }
+        }
         val prompt = intent?.getStringExtra(EXTRA_PROMPT)?.takeIf { it.isNotBlank() } ?: return
         intent.removeExtra(EXTRA_PROMPT)
         lifecycleScope.launch {
@@ -107,6 +115,10 @@ class MainActivity : ComponentActivity() {
                 val vm: DelamainViewModel = viewModel()
                 val state by vm.uiState.collectAsState()
                 var selectedTab by remember { mutableIntStateOf(0) }
+                val wantTab by requestedTab.collectAsState()
+                androidx.compose.runtime.LaunchedEffect(wantTab) {
+                    if (wantTab >= 0) { selectedTab = wantTab; requestedTab.value = -1 }
+                }
 
                 val permissionLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestMultiplePermissions()

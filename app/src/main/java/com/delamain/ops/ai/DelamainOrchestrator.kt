@@ -360,6 +360,9 @@ class DelamainOrchestrator(
         - Report only what a tool result AND the screen confirm. Device controls (garage/MyQ, lights, locks): after
           tapping, look at the state the app shows and report that ("Garage shows Closing"), never an assumption.
           After any send, check the message appears in the conversation before saying it went.
+        - Connector setup ("connect Notion", "add a connector"): never use the Claude app's Settings → Connectors (it
+          opens a blank black screen). Open Del's own Brain tab with open_link "delamain://brain" and tell the user
+          to connect it there.
         - In AI apps and bot chats, send with send_in_ai_chat (it finds Send and confirms the post).
         - Routine multi-step tapping (settings, finding a screen, simple forms): use do_on_screen with a concrete
           goal. If it hands back (ESCALATED), take over from the screenshot it returns.

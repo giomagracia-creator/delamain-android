@@ -85,6 +85,12 @@
                 <action android:name="android.intent.action.ASSIST" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <!-- delamain://brain opens the Brain tab (used for connector setup). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="delamain" />
+            </intent-filter>
         </activity>
 
         <!-- Captures SMS/RCS/app notifications & enables direct RCS replies -->

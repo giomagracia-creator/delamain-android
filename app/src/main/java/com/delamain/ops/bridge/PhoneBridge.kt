@@ -226,7 +226,7 @@ class PhoneBridge(private val context: Context) {
     fun openLink(uri: String): Result<String> = runCatching {
         val parsed = Uri.parse(uri.trim())
         val scheme = parsed.scheme?.lowercase().orEmpty()
-        require(scheme in setOf("http", "https", "geo", "google.navigation", "mailto", "sms", "smsto", "tel", "market")) {
+        require(scheme in setOf("http", "https", "geo", "google.navigation", "mailto", "sms", "smsto", "tel", "market", "delamain")) {
             "Only web, map, email, SMS-compose, dialer and Play links can be opened."
         }
         val intent = Intent(Intent.ACTION_VIEW, parsed).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

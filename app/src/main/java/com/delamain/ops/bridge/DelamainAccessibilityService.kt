@@ -31,6 +31,8 @@ class DelamainAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         runCatching { overlay = DelOverlay(this).also { it.start() } }
+        // A routine held while screen control was off runs now that it's back.
+        runCatching { com.delamain.ops.data.RoutineReceiver.runPendingAfterUnlock(this) }
         // Routines that came due while the phone was locked run right after you unlock.
         runCatching {
             registerReceiver(unlockReceiver, android.content.IntentFilter(android.content.Intent.ACTION_USER_PRESENT))

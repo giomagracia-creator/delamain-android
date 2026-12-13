@@ -197,12 +197,16 @@ class RoutineReceiver : BroadcastReceiver() {
         routines.schedule(r) // arm the next one
         // Screen control off: warn now (with a button to fix it) so the routine doesn't silently fail on screen steps.
         val bridge = com.delamain.ops.bridge.BridgeStatus.accessibility(context)
-        if (bridge != com.delamain.ops.bridge.BridgeStatus.Level.ON) {
+        if (bridge != com.delamain.ops.bridge.BridgeStatus.Level.ON && needsScreen(r.prompt)) {
+            // Don't start it just to fail: hold it and run it the moment screen control comes back.
+            DelamainApp.instance.vault.setText("routine_pending", r.prompt)
             Routines.notifySettings(
-                context, "Del routine needs screen control",
-                "\"${r.prompt.take(60)}\" may need taps. Turn on Delamain App Automation Bridge in Accessibility" +
-                    (if (bridge == com.delamain.ops.bridge.BridgeStatus.Level.STUCK) " (switch it off and on)." else ".")
+                context, "Del routine on hold: screen control is off",
+                "\"${r.prompt.take(60)}\" needs the screen. Turn on Delamain App Automation Bridge in Accessibility" +
+                    (if (bridge == com.delamain.ops.bridge.BridgeStatus.Level.STUCK) " (switch it off and on)" else "") +
+                    " and I'll run it right away."
             )
+            return
         }
         // Locked phone: screen work would fail. Hold the routine and run it as soon as you unlock.
         val km = context.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
@@ -216,12 +220,21 @@ class RoutineReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        /** Called when the phone is unlocked: runs a routine that was waiting for it. */
+        /** Routines that only read notifications/texts (like the morning brief) don't need the screen. */
+        fun needsScreen(prompt: String): Boolean =
+            !prompt.startsWith("Morning brief") &&
+                Regex("\\b(tap|open|set|turn|alarm|route|directions|garage|myq|check|app|grok|chatgpt|gemini|claude|screen|send)\\b", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(prompt)
+
+        /** Called when the phone is unlocked or screen control comes back: runs a routine that was waiting. */
         fun runPendingAfterUnlock(context: Context) {
             val vault = DelamainApp.instance.vault
             val prompt = vault.text("routine_pending").takeIf { it.isNotBlank() } ?: return
+            // Still locked? Keep waiting for the unlock.
+            val km = context.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+            if (km.isKeyguardLocked) return
             vault.setText("routine_pending", "")
-            val text = "(Scheduled routine, delayed until unlock) $prompt"
+            val text = "(Scheduled routine, delayed until it could run) $prompt"
             if (OverlayBus.brainAlive && OverlayBus.commands.tryEmit(OverlayCommand.SendText(text))) return
             Routines.notify(context, "Del routine", "Tap to run: $prompt", text)
         }
