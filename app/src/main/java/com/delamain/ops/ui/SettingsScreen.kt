@@ -93,6 +93,7 @@ fun SettingsScreen(
             .fillMaxSize()
             .background(ObsidianBg)
     ) {
+        item { ScreenControlCard() }
         item {
             SectionCard(title = "BRAIN · CLAUDE") {
                 Text(

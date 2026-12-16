@@ -279,22 +279,37 @@ class ScreenController(private val service: DelamainAccessibilityService) {
     }
 
     /** Types into the focused field (or the first input on screen). Replaces the field's text unless append = true. */
-    fun typeText(text: String, append: Boolean, pressEnter: Boolean): Result<String> = runCatching {
+    suspend fun typeText(text: String, append: Boolean, pressEnter: Boolean): Result<String> = runCatching {
         guardForeground().getOrThrow()
-        val root = service.rootInActiveWindow ?: error("Can't read the screen.")
-        val field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
-            ?: firstEditable(root)
-            ?: error("No text box on screen. Tap the input field first.")
-        field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        val existing = if (append) field.text?.toString().orEmpty() else ""
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, existing + text)
+        // Focus first: some apps (the Claude app among them) only turn their message box into a real text field
+        // after it's tapped, so find it, tap it, wait, and look again before typing.
+        var field = focusedOrEditable()
+        if (field == null) {
+            service.rootInActiveWindow?.let { inputPlaceholder(it) }?.let { p ->
+                if (!clickNode(p)) Rect().also { p.getBoundsInScreen(it) }.let { gestureTap(it.exactCenterX(), it.exactCenterY(), false) }
+            }
+            repeat(4) { if (field == null) { delay(250); field = focusedOrEditable() } }
         }
-        check(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) { "That field didn't accept text." }
-        var note = "Typed the text."
+        val f = field ?: error("No text box is focused. Tap the message box with tap_element (by number), then type again.")
+        f.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val existing = if (append) f.text?.toString().orEmpty() else ""
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, existing + text) }
+        f.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        delay(200)
+        // Verify the text landed; if not, paste it from the clipboard once.
+        fun landed(): Boolean = focusedOrEditable()?.text?.toString().orEmpty().contains(text.take(40))
+        if (!landed()) {
+            val cm = service.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("Del", text))
+            (focusedOrEditable() ?: f).performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            delay(250)
+            check(landed()) { "The text didn't go into the box. Tap the message box by number and try again." }
+        }
+        val field2 = focusedOrEditable() ?: f
+        var note = "Typed the text (checked it's in the box)."
         if (pressEnter) {
             val entered = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                field2.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
             note += if (entered) " Pressed enter." else " Couldn't press enter; tap the send button instead."
         }
         note
@@ -425,6 +440,22 @@ class ScreenController(private val service: DelamainAccessibilityService) {
     private fun dispatch(path: Path, durationMs: Long): Boolean {
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
         return service.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    private fun focusedOrEditable(): AccessibilityNodeInfo? {
+        val root = service.rootInActiveWindow ?: return null
+        return root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable } ?: firstEditable(root)
+    }
+
+    /** A message box that isn't editable until tapped ("Reply to Claude", "Message", "Ask anything"...). */
+    private fun inputPlaceholder(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null || !node.isVisibleToUser) return null
+        val label = "${node.text ?: ""} ${node.contentDescription ?: ""} ${node.hintText ?: ""} ${node.viewIdResourceName ?: ""}".lowercase()
+        if (Regex("reply to|message|ask anything|ask grok|ask gemini|type (a|your)|chat input|compose|write a").containsMatchIn(label) &&
+            !Regex("more options|menu|settings").containsMatchIn(label)
+        ) return node
+        for (i in 0 until node.childCount) inputPlaceholder(node.getChild(i))?.let { return it }
+        return null
     }
 
     private fun firstEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {

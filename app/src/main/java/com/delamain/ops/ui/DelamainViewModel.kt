@@ -293,6 +293,13 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     init {
         _uiState.update { it.copy(earsReady = ears.modelsReady(), accurateReady = ears.accurateReady()) }
         markIssuesFixedByUpdate()
+        // Startup check: is screen control on?
+        com.delamain.ops.bridge.BridgeKeeper.heal(app)
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(2000)
+            val level = com.delamain.ops.bridge.BridgeStatus.accessibility(app)
+            if (level != com.delamain.ops.bridge.BridgeStatus.Level.ON) warnBridgeOff(level)
+        }
         viewModelScope.launch {
             uiState.map { it.liveConversation to (it.isBusy && vault.wakeWordWhileWorking) }
                 .distinctUntilChanged()
@@ -599,6 +606,9 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             var actions = ""
             val rawReply = try {
                 val images = attachmentUris.mapNotNull { ImageLoader.load(app, it) }
+                if (com.delamain.ops.bridge.BridgeStatus.accessibility(app) != com.delamain.ops.bridge.BridgeStatus.Level.ON &&
+                    com.delamain.ops.bridge.BridgeKeeper.heal(app)
+                ) kotlinx.coroutines.delay(1500) // give Android a moment to start it
                 val bridgeLevel = com.delamain.ops.bridge.BridgeStatus.accessibility(app)
                 if (bridgeLevel != com.delamain.ops.bridge.BridgeStatus.Level.ON && SCREEN_WORDS.containsMatchIn(text)) warnBridgeOff(bridgeLevel)
                 val result = orchestrator.processUserTurn(
@@ -759,7 +769,18 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             ActionType.PLACE_CALL ->
                 if (userTurnText.contains(Regex("\\b(call|dial|ring|phone)\\b", RegexOption.IGNORE_CASE)) || userGaveGoAhead()) null
                 else "Not called. Ask the user whether to call first."
-            ActionType.UI_TAP_ELEMENT, ActionType.UI_TAP_POINT, ActionType.UI_TAP_TEXT -> riskyTapRefusal(action)
+            ActionType.UI_TAP_ELEMENT, ActionType.UI_TAP_TEXT -> riskyTapRefusal(action)
+            ActionType.UI_TAP_POINT -> {
+                // In chat screens (AI apps, messaging) coordinate taps hit menus like "More options"; use numbered
+                // elements there. Coordinates stay allowed when the screen exposes no elements.
+                val pkg = DelamainAccessibilityService.instance?.rootInActiveWindow?.packageName?.toString().orEmpty()
+                val hasElements = DelamainAccessibilityService.instance?.screen?.observe(includeScreenshot = false)
+                    ?.description?.lines()?.any { it.startsWith("[") } == true
+                if ((isAiApp(pkg) || pkg in MESSAGING_APPS) && hasElements)
+                    "Held: no coordinate taps in chat screens (they open the wrong menu). Use tap_element with the element " +
+                        "number, then check the screen. To send in AI chats use send_in_ai_chat."
+                else riskyTapRefusal(action)
+            }
             ActionType.UI_TYPE_TEXT -> {
                 // Pressing enter in a messaging or email app sends the message.
                 val pkg = DelamainAccessibilityService.instance?.rootInActiveWindow?.packageName?.toString().orEmpty()

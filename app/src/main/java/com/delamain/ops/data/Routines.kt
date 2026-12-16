@@ -199,7 +199,7 @@ class RoutineReceiver : BroadcastReceiver() {
         val bridge = com.delamain.ops.bridge.BridgeStatus.accessibility(context)
         if (bridge != com.delamain.ops.bridge.BridgeStatus.Level.ON && needsScreen(r.prompt)) {
             // Don't start it just to fail: hold it and run it the moment screen control comes back.
-            DelamainApp.instance.vault.setText("routine_pending", r.prompt)
+            queuePending(r)
             Routines.notifySettings(
                 context, "Del routine on hold: screen control is off",
                 "\"${r.prompt.take(60)}\" needs the screen. Turn on Delamain App Automation Bridge in Accessibility" +
@@ -211,7 +211,7 @@ class RoutineReceiver : BroadcastReceiver() {
         // Locked phone: screen work would fail. Hold the routine and run it as soon as you unlock.
         val km = context.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
         if (km.isKeyguardLocked) {
-            DelamainApp.instance.vault.setText("routine_pending", r.prompt)
+            queuePending(r)
             Routines.notify(context, "Del routine waiting", "Unlock your phone and I'll run: ${r.prompt}")
             return
         }
@@ -227,16 +227,39 @@ class RoutineReceiver : BroadcastReceiver() {
                     .containsMatchIn(prompt)
 
         /** Called when the phone is unlocked or screen control comes back: runs a routine that was waiting. */
+        private fun queuePending(r: Routine) {
+            val vault = DelamainApp.instance.vault
+            val due = java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault()).format(java.util.Date())
+            val line = "$due|${r.prompt.replace('\n', ' ')}"
+            val queue = vault.text("routine_queue").lines().filter { it.isNotBlank() && !it.endsWith("|${r.prompt}") }
+            vault.setText("routine_queue", (queue + line).joinToString("\n"))
+        }
+
         fun runPendingAfterUnlock(context: Context) {
             val vault = DelamainApp.instance.vault
-            val prompt = vault.text("routine_pending").takeIf { it.isNotBlank() } ?: return
-            // Still locked? Keep waiting for the unlock.
+            // Older single-slot format.
+            vault.text("routine_pending").takeIf { it.isNotBlank() }?.let {
+                vault.setText("routine_queue", (vault.text("routine_queue") + "\nearlier|$it").trim()); vault.setText("routine_pending", "")
+            }
+            val queue = vault.text("routine_queue").lines().filter { it.contains('|') }
+            if (queue.isEmpty()) return
+            // Still locked, or screen control still off? Keep waiting.
             val km = context.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
             if (km.isKeyguardLocked) return
-            vault.setText("routine_pending", "")
-            val text = "(Scheduled routine, delayed until it could run) $prompt"
-            if (OverlayBus.brainAlive && OverlayBus.commands.tryEmit(OverlayCommand.SendText(text))) return
-            Routines.notify(context, "Del routine", "Tap to run: $prompt", text)
+            if (com.delamain.ops.bridge.BridgeStatus.accessibility(context) != com.delamain.ops.bridge.BridgeStatus.Level.ON &&
+                queue.any { needsScreen(it.substringAfter('|')) }
+            ) return
+            vault.setText("routine_queue", "")
+            val now = java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault()).format(java.util.Date())
+            val list = queue.mapIndexed { i, q -> "${i + 1}. (due ${q.substringBefore('|')}) ${q.substringAfter('|')}" }
+            val text = "(Scheduled routines held until now ($now) because the phone was locked or screen control was off. " +
+                "Run each in order, then reply with one line per routine: what ran and the result.)\n" + list.joinToString("\n")
+            if (OverlayBus.brainAlive && OverlayBus.commands.tryEmit(OverlayCommand.SendText(text))) {
+                Routines.notify(context, "Del is running ${queue.size} held routine${if (queue.size > 1) "s" else ""} now",
+                    list.joinToString("\n").take(300))
+                return
+            }
+            Routines.notify(context, "Del: ${queue.size} routine${if (queue.size > 1) "s" else ""} ready", "Tap to run now:\n" + list.joinToString("\n").take(300), text)
         }
     }
 }

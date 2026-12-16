@@ -15,8 +15,37 @@ import com.delamain.ops.R
 
 class DelamainForegroundService : Service() {
 
+    private val keeper = android.os.Handler(android.os.Looper.getMainLooper())
+    private val keepAlive = object : Runnable {
+        override fun run() {
+            // Every minute: if screen control dropped, switch it back on (when allowed) or warn once.
+            runCatching {
+                if (BridgeStatus.accessibility(this@DelamainForegroundService) != BridgeStatus.Level.ON) {
+                    if (!BridgeKeeper.heal(this@DelamainForegroundService) && !warned) {
+                        warned = true
+                        com.delamain.ops.data.Routines.notifySettings(
+                            this@DelamainForegroundService, "Del's screen control switched off",
+                            "Turn on Delamain App Automation Bridge in Accessibility (Del → Brain shows the steps)."
+                        )
+                    }
+                } else {
+                    warned = false
+                    com.delamain.ops.data.RoutineReceiver.runPendingAfterUnlock(this@DelamainForegroundService)
+                }
+            }
+            keeper.postDelayed(this, 60_000)
+        }
+    }
+    private var warned = false
+
+    override fun onDestroy() {
+        keeper.removeCallbacks(keepAlive)
+        super.onDestroy()
+    }
+
     override fun onCreate() {
         super.onCreate()
+        keeper.postDelayed(keepAlive, 5_000)
         ensureChannel()
     }
 

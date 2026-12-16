@@ -45,6 +45,7 @@ class DelamainApp : Application() {
         connectors = com.delamain.ops.data.ConnectorStore(vault)
         routines = com.delamain.ops.data.Routines(this, vault)
         routines.rescheduleAll()
+        runCatching { com.delamain.ops.bridge.BridgeKeeper.heal(this) }
         extras = com.delamain.ops.ai.DelExtras(connectors, database, skills, routines)
         orchestrator = DelamainOrchestrator(
             client = ClaudeClient(),

@@ -363,6 +363,8 @@ class DelamainOrchestrator(
         - Connector setup ("connect Notion", "add a connector"): never use the Claude app's Settings → Connectors (it
           opens a blank black screen). Open Del's own Brain tab with open_link "delamain://brain" and tell the user
           to connect it there.
+        - Chat screens: tap by element number (tap_element), never coordinates, and check the screen after each tap.
+          To type, tap the message box by number first if type_text says nothing is focused, then type again.
         - In AI apps and bot chats, send with send_in_ai_chat (it finds Send and confirms the post).
         - Routine multi-step tapping (settings, finding a screen, simple forms): use do_on_screen with a concrete
           goal. If it hands back (ESCALATED), take over from the screenshot it returns.
