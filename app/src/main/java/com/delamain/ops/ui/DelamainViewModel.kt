@@ -621,7 +621,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             return
         }
         // Direct commands ("go back", "swipe up", "scroll down", "tap Settings") run instantly, with no thinking.
-        if (attachmentUris.isEmpty() && quickCommand(text)) return
+        if (attachmentUris.isEmpty() && showInChat && quickCommand(text)) return
         // A bare app name ("Gemini", "open Gemini") opens that app at once — no thinking, no questions.
         if (attachmentUris.isEmpty() && showInChat) {
             val name = Regex("^(?:(?:open|launch|go to|start)\\s+)?([\\p{L}\\d .&'+-]{2,30}?)[.!]?$", RegexOption.IGNORE_CASE)
@@ -970,8 +970,24 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
     /** Runs a plain phone command straight away. Returns false if it isn't one (then Claude handles it). */
     private fun quickCommand(raw: String): Boolean {
-        val t = raw.trim().replace(Regex("^(hey del|del|delamain)[,!.]?\\s+", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("^please\\s+|\\s+please$", RegexOption.IGNORE_CASE), "").trim().trimEnd('.', '!', '?').lowercase()
+        // Speech often adds filler ("the open settings", "okay so go back"); strip it before matching.
+        var t = raw.trim().lowercase().trimEnd('.', '!', '?')
+        repeat(3) {
+            t = t.replace(Regex("^(hey del|del|delamain|please|okay|ok|so|now|then|the|and|um|uh|can you|could you)[,!.]?\\s+"), "").trim()
+        }
+        t = t.replace(Regex("\\s+(please|now|for me)$"), "").trim()
+        // "open settings" (after filler) → instant app open.
+        Regex("^(?:open|launch|go to|start) ([\\p{L}\\d .&'+-]{2,30})$").find(t)?.groupValues?.get(1)?.let { name ->
+            val pkg = bridge.exactAppPackage(name.trim())
+            if (pkg != null && bridge.openApp(pkg).isSuccess) {
+                val u = ChatMessage(role = "user", content = raw.trim())
+                val r = ChatMessage(role = "delamain", content = "Opened ${appLabel(pkg).ifBlank { name }}.")
+                db.saveChatMessage(u); db.saveChatMessage(r)
+                _uiState.update { it.copy(messages = it.messages + u + r) }
+                Pops.show(Pop.ROCKET)
+                return true
+            }
+        }
         val svc = DelamainAccessibilityService.instance ?: return false
         val global = when {
             Regex("^(go |press )?back$").matches(t) -> "back"
@@ -984,9 +1000,10 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         }
         val swipe = Regex("^swipe (up|down|left|right)$").find(t)?.groupValues?.get(1)
         val scroll = Regex("^scroll (up|down)( a bit| a little| more)?$").find(t)?.groupValues?.get(1)
+        val toEnd = Regex("^(?:scroll|swipe|go|jump)(?: all the way)? (?:to|down to|up to) (?:the )?(bottom|top|end|start)$").find(t)?.groupValues?.get(1)
         val tap = Regex("^(tap|click|press|select|hit) (on )?(the )?(.{2,40})$").find(t)?.groupValues?.get(4)
             ?.takeIf { !Regex("\\b(send|delete|pay|buy|post|remove)\\b").containsMatchIn(it) }
-        if (global == null && swipe == null && scroll == null && tap == null) return false
+        if (global == null && swipe == null && scroll == null && tap == null && toEnd == null) return false
 
         val u = ChatMessage(role = "user", content = raw.trim())
         db.saveChatMessage(u)
@@ -997,11 +1014,28 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             val result: String = try { when {
                 global != null -> svc.screen.globalAction(global).fold({ it }, { "⚠️ ${it.message}" })
                 swipe != null -> svc.screen.swipeScreen(swipe).fold({ it }, { "⚠️ ${it.message}" })
+                toEnd != null -> {
+                    val dir = if (toEnd == "bottom" || toEnd == "end") "down" else "up"
+                    var moved = 0
+                    for (i in 1..8) {
+                        val before = svc.screen.observe(includeScreenshot = false).description
+                        if (svc.screen.scroll(dir).isFailure) break
+                        com.delamain.ops.bridge.ScreenFeed.awaitSettled(minMs = 120, maxMs = 600)
+                        if (svc.screen.observe(includeScreenshot = false).description == before) break
+                        moved++
+                    }
+                    "Scrolled to the ${if (dir == "down") "bottom" else "top"}."
+                }
                 scroll != null -> handleAction(ProposedAction(type = ActionType.UI_SCROLL, target = scroll, reason = "quick command"))
                     .let { if (it.isError) "⚠️ " + it.output.lineSequence().first() else "Scrolled $scroll." }
                 else -> handleAction(ProposedAction(type = ActionType.UI_TAP_TEXT, target = tap!!, reason = "quick command"))
                     .let { if (it.isError) "⚠️ " + it.output.lineSequence().first() else "Tapped \"$tap\"." }
             } } finally { com.delamain.ops.bridge.ScreenFeed.textOnly = false }
+            if (result.startsWith("⚠️") && tap != null) {
+                // Couldn't find it by name: let Claude look at the screen and work it out (no error for you).
+                sendUserPrompt(raw.trim(), showInChat = false)
+                return@launch
+            }
             val r = ChatMessage(role = "delamain", content = result.lineSequence().first())
             db.saveChatMessage(r)
             _uiState.update { it.copy(messages = it.messages + r) }
@@ -1519,7 +1553,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                     ?: bridge.requestUninstallApp(action.target)).getOrThrow()
             ActionType.UI_TAP_TEXT -> {
                 check(accessibility().tapNodeByTextOrDesc(listOf(action.target))) {
-                    "Couldn't find '${action.target}' on screen. Use read_screen to see what's there."
+                    "Couldn't find '${action.target}' on screen."
                 }
                 "Tapped '${action.target}'."
             }

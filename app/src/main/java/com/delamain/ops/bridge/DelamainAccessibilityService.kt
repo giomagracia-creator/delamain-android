@@ -104,9 +104,56 @@ class DelamainAccessibilityService : AccessibilityService() {
         val normalized = candidates.map { it.trim().lowercase() }.filter { it.isNotBlank() }
         if (normalized.isEmpty()) return false
 
-        val match = findMatchingNode(root, normalized) ?: return false
+        val match = findMatchingNode(root, normalized) ?: fuzzyMatch(root, normalized.first()) ?: return false
         return clickOrGestureNode(match)
     }
+
+    /**
+     * Close-enough matching for spoken labels: "wallpaper and style" finds "Wallpapers and Style",
+     * "color palette" finds "Colour palette". Picks the visible label with the best word/letter similarity.
+     */
+    private fun fuzzyMatch(root: AccessibilityNodeInfo, query: String): AccessibilityNodeInfo? {
+        val q = words(query)
+        if (q.isEmpty()) return null
+        var best: AccessibilityNodeInfo? = null
+        var bestScore = 0.0
+        fun visit(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 50 || !n.isVisibleToUser) return
+            val label = "${n.text ?: ""} ${n.contentDescription ?: ""}".trim()
+            if (label.isNotEmpty() && label.length < 80) {
+                val l = words(label)
+                val common = q.count { it in l }
+                val tokenScore = common.toDouble() / maxOf(q.size, l.size)
+                val a = q.joinToString(" "); val b = l.joinToString(" ")
+                val charScore = 1.0 - levenshtein(a, b).toDouble() / maxOf(a.length, b.length, 1)
+                val score = maxOf(tokenScore, charScore)
+                if (score > bestScore) { bestScore = score; best = n }
+            }
+            for (i in 0 until n.childCount) visit(n.getChild(i), depth + 1)
+        }
+        visit(root, 0)
+        return best?.takeIf { bestScore >= 0.72 }
+    }
+
+    private fun words(s: String): List<String> = s.lowercase()
+        .replace("colour", "color").replace("&", " and ").replace(Regex("[^a-z0-9 ]"), " ")
+        .split(' ').filter { it.isNotBlank() && it !in STOP }
+        .map { if (it.length > 3 && it.endsWith("s")) it.dropLast(1) else it }
+
+    private fun levenshtein(a: String, b: String): Int {
+        val d = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            var prev = d[0]; d[0] = i
+            for (j in 1..b.length) {
+                val tmp = d[j]
+                d[j] = minOf(d[j] + 1, d[j - 1] + 1, prev + if (a[i - 1] == b[j - 1]) 0 else 1)
+                prev = tmp
+            }
+        }
+        return d[b.length]
+    }
+
+    private val STOP = setOf("the", "a", "an", "and", "of", "to", "my", "on", "button", "option")
 
     // --- Keyboard / Text Injection ---
 
