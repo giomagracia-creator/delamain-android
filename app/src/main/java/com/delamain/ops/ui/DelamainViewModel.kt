@@ -1036,6 +1036,95 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             val dupes = app.skills.all().groupBy { it.title.lowercase() }.filter { (_, v) -> v.map { it.packageName }.distinct().size > 1 }
             add("PLAYBOOK", "Separate playbooks per app", dupes.isEmpty(), if (dupes.isEmpty()) "no shared titles" else "shared: ${dupes.keys.joinToString()}")
 
+            // --- Audit of everything else (no messages, no deletes, no settings changes) ---
+            _uiState.update { it.copy(liveStep = "Self-test: auditing features…") }
+            val feed = com.delamain.ops.bridge.ScreenFeed
+            val svc = DelamainAccessibilityService.instance
+
+            // Screen control itself.
+            val bridgeLevel = com.delamain.ops.bridge.BridgeStatus.accessibility(app)
+            add("BRIDGE", "Screen control running", bridgeLevel == com.delamain.ops.bridge.BridgeStatus.Level.ON,
+                bridgeLevel.name.lowercase() + if (com.delamain.ops.bridge.BridgeKeeper.canSelfHeal(app)) " · auto-fix on" else " · auto-fix off")
+
+            // Live screen list + event-based settling (step 2).
+            val settingsPkg = bridge.exactAppPackage("Settings")
+            if (svc == null || settingsPkg == null) add("FEED", "Live screen list (no screenshots)", null, "screen control off")
+            else {
+                bridge.openApp(settingsPkg)
+                val t0 = System.currentTimeMillis()
+                feed.awaitSettled(minMs = 300, maxMs = 2500)
+                kotlinx.coroutines.delay(400)
+                val snap = feed.fresh(4000)
+                add("FEED", "Live screen list (no screenshots)", snap?.pkg == settingsPkg,
+                    if (snap != null) "current in ${System.currentTimeMillis() - t0} ms" else "no fresh list")
+            }
+
+            // Takeover detection (step 4): a tap Del didn't make pauses him; his own taps don't.
+            if (svc == null) add("TAKEOVER", "Pause when you take over", null, "screen control off")
+            else {
+                fun fakeClick() = @Suppress("DEPRECATION") android.view.accessibility.AccessibilityEvent.obtain(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_CLICKED)
+                    .apply { packageName = "com.android.settings" }
+                feed.taskRunning = true; feed.clearTakeover()
+                feed.markDelActing(5000); feed.onEvent(svc, fakeClick())
+                val ignoredOwn = !feed.userTookOver.value
+                feed.delActingUntil = 0; feed.onEvent(svc, fakeClick())
+                val caughtYours = feed.userTookOver.value
+                feed.clearTakeover(); feed.taskRunning = false
+                add("TAKEOVER", "Pause when you take over", ignoredOwn && caughtYours,
+                    "own tap ignored: $ignoredOwn · your tap caught: $caughtYours")
+            }
+
+            // Corrections cut in (step 3).
+            val corr = CORRECTION.containsMatchIn("no, the other chat") && CORRECTION.containsMatchIn("actually use Gemini") &&
+                !CORRECTION.containsMatchIn("and make it blue")
+            add("CORRECTION", "Corrections cut in mid-task", corr, "\"no, the other chat\" re-plans; extra details don't")
+
+            // Early start (step 1).
+            val em = EARLY_OPEN.find("open Gemini and ask it about the weather")
+            val earlyPkg = em?.groupValues?.get(1)?.let { bridge.exactAppPackage(it.trim()) }
+            add("EARLY", "Starts the first step while you talk", if (gem == null) null else earlyPkg == gem,
+                if (earlyPkg != null) "\"open Gemini and…\" → opens Gemini early" else "not matched")
+
+            // Screen sharing (rolling record stays on the phone; off-limits apps never recorded).
+            if (svc == null || settingsPkg == null) add("SHARE", "Live screen sharing", null, "screen control off")
+            else {
+                val wasOn = feed.sharing.value
+                if (!wasOn) feed.sharing.value = true
+                bridge.openApp(settingsPkg)
+                feed.awaitSettled(minMs = 300, maxMs = 2000)
+                kotlinx.coroutines.delay(600)
+                val ctx = feed.sharedContext()
+                if (!wasOn) { feed.sharing.value = false; feed.clearShared() }
+                val bankBlocked = com.delamain.ops.bridge.PolicyEngine.isPackageBlocked("com.paypal.android.p2pmobile")
+                add("SHARE", "Live screen sharing", ctx.isNotBlank() && bankBlocked,
+                    "rolling record ${if (ctx.isNotBlank()) "filled" else "empty"} · payment apps excluded: $bankBlocked")
+            }
+            DelamainAccessibilityService.instance?.screen?.globalAction("home")
+
+            // Routines & watches (created and removed again).
+            val rt = runCatching {
+                val r1 = app.routines.addRoutine("Self-test routine (ignore)", 3, 33, "sun")
+                val ok = app.routines.routines().any { it.id == r1.id }
+                app.routines.removeRoutine(r1.id)
+                val w = app.routines.addWatch("SelfTestApp", "zz-selftest", "Self-test", false)
+                val hit = app.routines.matchNotification("selftestapp", "zz-selftest", "x").isNotEmpty()
+                app.routines.removeWatch(w.id)
+                ok && hit && app.routines.routines().none { it.id == r1.id }
+            }.getOrDefault(false)
+            add("ROUTINES", "Routines & watches", rt, "scheduled, matched and removed a test one")
+
+            // Other building blocks.
+            add("CONNECTORS", "Connectors catalog", com.delamain.ops.data.ConnectorCatalog.all.size >= 100,
+                "${com.delamain.ops.data.ConnectorCatalog.all.size} available · ${app.connectors.connected().size} connected")
+            add("GITHUB", "GitHub workspace (projects, brain backup)", if (app.connectors.isConnected("github")) true else null,
+                if (app.connectors.isConnected("github")) "connected" else "not connected yet")
+            val chips = AiApps.installed(app)
+            add("CHIPS", "AI buttons in the text box", chips.isNotEmpty(), chips.joinToString { it.label }.ifBlank { "no AI apps found" })
+            val emoji = Pop.values().count { p -> runCatching { app.assets.open("emoji/${p.code}.json").close(); true }.getOrDefault(false) }
+            add("EMOJI", "Animated emoji pops", emoji == Pop.values().size, "$emoji/${Pop.values().size} animations")
+            add("EARS", "Conversation engine (on-device ears)", if (ears.modelsReady()) true else null,
+                if (ears.modelsReady()) (if (ears.accurateReady()) "ready + accurate speech" else "ready") else "not downloaded")
+
             // Live checks run by Del on the phone.
             _uiState.update { it.copy(liveStep = "Self-test: live checks…") }
             selfTestAwaiting = true

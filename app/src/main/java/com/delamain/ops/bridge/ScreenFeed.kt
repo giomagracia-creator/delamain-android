@@ -91,8 +91,8 @@ object ScreenFeed {
                 if (history.lastOrNull()?.text != text) history.addLast(snap)
                 while (history.isNotEmpty() && snap.at - history.first().at > 30_000) history.removeFirst()
             }
-            // A picture only when the screen changed and at most every 3 s; never of off-limits apps.
-            if (!blocked && snap.at - lastFrameAt > 3_000) {
+            // A picture only when the screen changed and at most every 5 s; never of off-limits apps.
+            if (!blocked && snap.at - lastFrameAt > 5_000) {
                 lastFrameAt = snap.at
                 runCatching { lastFrame = service.screen.observe().image }
             }
