@@ -253,6 +253,21 @@ class ScreenController(private val service: DelamainAccessibilityService) {
         "${if (longPress) "Long-pressed" else "Tapped"} at ($x, $y)."
     }
 
+    /** A whole-screen swipe by finger direction ("up" = finger moves up, like opening the app drawer). */
+    fun swipeScreen(direction: String): Result<String> = runCatching {
+        val m = service.resources.displayMetrics
+        val w = m.widthPixels.toFloat(); val h = m.heightPixels.toFloat()
+        val (x1, y1, x2, y2) = when (direction) {
+            "up" -> listOf(w / 2, h * 0.78f, w / 2, h * 0.28f)
+            "down" -> listOf(w / 2, h * 0.28f, w / 2, h * 0.78f)
+            "left" -> listOf(w * 0.85f, h / 2, w * 0.15f, h / 2)
+            else -> listOf(w * 0.15f, h / 2, w * 0.85f, h / 2)
+        }
+        val path = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
+        check(dispatch(path, 280L)) { "The swipe was rejected." }
+        "Swiped $direction."
+    }
+
     fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 350L): Result<String> = runCatching {
         guardForeground().getOrThrow()
         val path = Path().apply { moveTo(x1 * scale, y1 * scale); lineTo(x2 * scale, y2 * scale) }
@@ -372,6 +387,7 @@ class ScreenController(private val service: DelamainAccessibilityService) {
             "recents" -> AccessibilityService.GLOBAL_ACTION_RECENTS
             "notifications" -> AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS
             "quick_settings" -> AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS
+            "screenshot" -> AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT
             else -> error("Unknown button '$name'. Use back, home, recents, notifications or quick_settings.")
         }
         check(service.performGlobalAction(action)) { "The phone rejected '$name'." }

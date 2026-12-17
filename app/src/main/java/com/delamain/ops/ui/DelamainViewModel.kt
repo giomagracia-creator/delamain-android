@@ -62,7 +62,12 @@ data class DelamainUiState(
     val earsProgress: Float? = null,
     /** High-accuracy speech model downloaded? */
     val accurateReady: Boolean = false,
-    val accurateProgress: Float? = null
+    val accurateProgress: Float? = null,
+    /** "Only my voice": model downloaded, voice taught, download progress, teaching step text. */
+    val speakerReady: Boolean = false,
+    val voiceTaught: Boolean = false,
+    val speakerProgress: Float? = null,
+    val voiceLesson: String? = null
 )
 
 class DelamainViewModel(application: Application) : AndroidViewModel(application) {
@@ -163,6 +168,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         onBargeIn = { onMain { bargeIn() } },
         isDelSpeaking = { voiceController.speakingNow },
         isEcho = { isEcho(it) },
+        onIgnored = { onMain { _uiState.update { it.copy(partialTranscript = "") } } },
         onLevel = { lvl ->
             if (_uiState.value.liveConversation && !voiceController.speakingNow) {
                 _uiState.update { it.copy(audioAmplitude = lvl) }
@@ -259,6 +265,50 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { app.extras.syncBrain() }
     }
 
+    fun downloadSpeaker() {
+        if (_uiState.value.speakerProgress != null) return
+        _uiState.update { it.copy(speakerProgress = 0f) }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val r = ears.downloadSpeaker { p -> _uiState.update { it.copy(speakerProgress = p) } }
+            _uiState.update {
+                it.copy(speakerProgress = null, speakerReady = ears.speakerModelReady(),
+                    statusBanner = r.exceptionOrNull()?.let { e -> "Voice model download stopped: ${e.message}. Tap again to resume." })
+            }
+        }
+    }
+
+    private val VOICE_LINES = listOf(
+        "Hey Del, open Gemini and ask about the weather today.",
+        "Del, go back and scroll down a little, then tap settings.",
+        "Send this to Morpheus and tell me when Grok is finished."
+    )
+
+    /** Teaches Del your voice: you read 3 short sentences; after that he ignores other voices and videos. */
+    fun teachVoice() {
+        if (!ears.speakerModelReady()) return
+        _uiState.update { it.copy(voiceLesson = "Say: \"${VOICE_LINES[0]}\" (1 of 3)") }
+        viewModelScope.launch {
+            if (!ears.isRunning) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ears.start() }
+            ears.startEnrollment { count, done ->
+                onMain {
+                    _uiState.update {
+                        if (done) it.copy(voiceLesson = null, voiceTaught = true, statusBanner = "Got your voice ✓ Del now only listens to you.")
+                        else it.copy(voiceLesson = "Say: \"${VOICE_LINES[count.coerceAtMost(2)]}\" (${count + 1} of 3)")
+                    }
+                    if (done) {
+                        Pops.show(Pop.HEARTS)
+                        if (!_uiState.value.liveConversation && !_uiState.value.isBusy) viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { ears.stop() }
+                    }
+                }
+            }
+        }
+    }
+
+    fun forgetVoice() {
+        ears.forgetVoice()
+        _uiState.update { it.copy(voiceTaught = false) }
+    }
+
     /** Downloads the high-accuracy speech model (~660 MB, once). */
     fun downloadAccurate() {
         if (_uiState.value.accurateProgress != null) return
@@ -292,7 +342,10 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     }
 
     init {
-        _uiState.update { it.copy(earsReady = ears.modelsReady(), accurateReady = ears.accurateReady()) }
+        _uiState.update {
+            it.copy(earsReady = ears.modelsReady(), accurateReady = ears.accurateReady(),
+                speakerReady = ears.speakerModelReady(), voiceTaught = ears.hasVoiceprint())
+        }
         markIssuesFixedByUpdate()
         // Startup check: is screen control on?
         com.delamain.ops.bridge.BridgeKeeper.heal(app)
@@ -567,6 +620,8 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             runSelfTest()
             return
         }
+        // Direct commands ("go back", "swipe up", "scroll down", "tap Settings") run instantly, with no thinking.
+        if (attachmentUris.isEmpty() && quickCommand(text)) return
         // A bare app name ("Gemini", "open Gemini") opens that app at once — no thinking, no questions.
         if (attachmentUris.isEmpty() && showInChat) {
             val name = Regex("^(?:(?:open|launch|go to|start)\\s+)?([\\p{L}\\d .&'+-]{2,30}?)[.!]?$", RegexOption.IGNORE_CASE)
@@ -911,6 +966,48 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         takeoverAnnounced = false
         if (resumed) _uiState.update { it.copy(liveStep = "Back on it.") }
         return resumed
+    }
+
+    /** Runs a plain phone command straight away. Returns false if it isn't one (then Claude handles it). */
+    private fun quickCommand(raw: String): Boolean {
+        val t = raw.trim().replace(Regex("^(hey del|del|delamain)[,!.]?\\s+", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("^please\\s+|\\s+please$", RegexOption.IGNORE_CASE), "").trim().trimEnd('.', '!', '?').lowercase()
+        val svc = DelamainAccessibilityService.instance ?: return false
+        val global = when {
+            Regex("^(go |press )?back$").matches(t) -> "back"
+            Regex("^(go )?home( screen)?$").matches(t) -> "home"
+            Regex("^(recents|recent apps|switch apps|app switcher)$").matches(t) -> "recents"
+            Regex("^(open |show |pull down )?(the )?notifications?( panel| shade)?$|^pull down$").matches(t) -> "notifications"
+            Regex("^(open )?quick settings$").matches(t) -> "quick_settings"
+            Regex("^(take a )?screenshot$").matches(t) -> "screenshot"
+            else -> null
+        }
+        val swipe = Regex("^swipe (up|down|left|right)$").find(t)?.groupValues?.get(1)
+        val scroll = Regex("^scroll (up|down)( a bit| a little| more)?$").find(t)?.groupValues?.get(1)
+        val tap = Regex("^(tap|click|press|select|hit) (on )?(the )?(.{2,40})$").find(t)?.groupValues?.get(4)
+            ?.takeIf { !Regex("\\b(send|delete|pay|buy|post|remove)\\b").containsMatchIn(it) }
+        if (global == null && swipe == null && scroll == null && tap == null) return false
+
+        val u = ChatMessage(role = "user", content = raw.trim())
+        db.saveChatMessage(u)
+        _uiState.update { it.copy(messages = it.messages + u) }
+        com.delamain.ops.bridge.ScreenFeed.markDelActing(2000)
+        viewModelScope.launch {
+            com.delamain.ops.bridge.ScreenFeed.textOnly = true
+            val result: String = try { when {
+                global != null -> svc.screen.globalAction(global).fold({ it }, { "⚠️ ${it.message}" })
+                swipe != null -> svc.screen.swipeScreen(swipe).fold({ it }, { "⚠️ ${it.message}" })
+                scroll != null -> handleAction(ProposedAction(type = ActionType.UI_SCROLL, target = scroll, reason = "quick command"))
+                    .let { if (it.isError) "⚠️ " + it.output.lineSequence().first() else "Scrolled $scroll." }
+                else -> handleAction(ProposedAction(type = ActionType.UI_TAP_TEXT, target = tap!!, reason = "quick command"))
+                    .let { if (it.isError) "⚠️ " + it.output.lineSequence().first() else "Tapped \"$tap\"." }
+            } } finally { com.delamain.ops.bridge.ScreenFeed.textOnly = false }
+            val r = ChatMessage(role = "delamain", content = result.lineSequence().first())
+            db.saveChatMessage(r)
+            _uiState.update { it.copy(messages = it.messages + r) }
+            Pops.show(if (result.startsWith("⚠️")) Pop.SWEAT else Pop.THUMBS_UP)
+        }
+        return true
     }
 
     /** Live screen sharing: Del keeps a rolling 30-second record on the phone and uses it when you ask something. */

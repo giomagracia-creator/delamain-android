@@ -71,6 +71,13 @@ fun SettingsScreen(
     accurateReady: Boolean = false,
     accurateProgress: Float? = null,
     onDownloadAccurate: () -> Unit = {},
+    speakerReady: Boolean = false,
+    voiceTaught: Boolean = false,
+    speakerProgress: Float? = null,
+    voiceLesson: String? = null,
+    onDownloadSpeaker: () -> Unit = {},
+    onTeachVoice: () -> Unit = {},
+    onForgetVoice: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -350,6 +357,34 @@ fun SettingsScreen(
                             border = BorderStroke(1.dp, DelamainCyan),
                             modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
                         ) { Text("⬇ Download accurate speech", color = DelamainCyan) }
+                    }
+                }
+                if (earsReady) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text("Only my voice", color = DelamainTextPrimary)
+                    Text(
+                        when {
+                            voiceTaught -> "✓ Del only listens to you: his own voice, videos and other people are ignored."
+                            speakerReady -> "Teach Del your voice (3 short sentences) so he ignores videos, the TV and other people."
+                            else -> "Download the voice model (~26 MB) so Del can learn your voice and ignore everything else."
+                        },
+                        color = DelamainTextMuted,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    voiceLesson?.let { Text(it, color = DelamainCyan, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp)) }
+                    when {
+                        speakerProgress != null -> {
+                            androidx.compose.material3.LinearProgressIndicator(progress = { speakerProgress }, color = DelamainCyan,
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+                        }
+                        !speakerReady -> OutlinedButton(onClick = onDownloadSpeaker, border = BorderStroke(1.dp, DelamainCyan),
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("⬇ Download voice model", color = DelamainCyan) }
+                        voiceLesson == null -> Row(modifier = Modifier.padding(top = 6.dp)) {
+                            OutlinedButton(onClick = onTeachVoice, border = BorderStroke(1.dp, DelamainCyan)) {
+                                Text(if (voiceTaught) "Re-teach my voice" else "🎙 Teach Del my voice", color = DelamainCyan)
+                            }
+                            if (voiceTaught) androidx.compose.material3.TextButton(onClick = onForgetVoice) { Text("Forget", color = DelamainTextMuted) }
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(10.dp))

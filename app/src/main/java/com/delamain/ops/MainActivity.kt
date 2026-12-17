@@ -202,6 +202,13 @@ class MainActivity : ComponentActivity() {
                             accurateReady = state.accurateReady,
                             accurateProgress = state.accurateProgress,
                             onDownloadAccurate = vm::downloadAccurate,
+                            speakerReady = state.speakerReady,
+                            voiceTaught = state.voiceTaught,
+                            speakerProgress = state.speakerProgress,
+                            voiceLesson = state.voiceLesson,
+                            onDownloadSpeaker = vm::downloadSpeaker,
+                            onTeachVoice = vm::teachVoice,
+                            onForgetVoice = vm::forgetVoice,
                             modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding).imePadding()
                         )
                     }

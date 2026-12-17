@@ -21,6 +21,8 @@ import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OnlineStream
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
+import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractor
+import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
 import okhttp3.OkHttpClient
@@ -48,7 +50,9 @@ class ConversationEngine(
     /** Does this text look like Del's own voice coming back through the mic? */
     private val isEcho: (String) -> Boolean,
     /** Mic loudness 0..1 for the listening animation. */
-    private val onLevel: (Float) -> Unit = {}
+    private val onLevel: (Float) -> Unit = {},
+    /** Speech that wasn't you (a video, someone else) and was ignored. */
+    private val onIgnored: (String) -> Unit = {}
 ) {
     private val modelDir = File(context.filesDir, "voice-models")
 
@@ -151,6 +155,7 @@ class ConversationEngine(
 
     private fun loadModels() {
         runCatching { loadAccurate() }
+        runCatching { loadSpeaker() }
         if (vad != null && recognizer != null) return
         vad = Vad(
             config = VadModelConfig(
@@ -254,7 +259,8 @@ class ConversationEngine(
                 while (!vad.empty()) vad.pop()
                 speechFrames = if (speaking) speechFrames + 1 else 0
 
-                if (accurate != null && utteranceLen < RATE * 30) {
+                if (isDelSpeaking() && speechFrames > 0) wasDelSpeaking = true
+                if ((accurate != null || voiceprint != null || enrolling != null) && utteranceLen < RATE * 30) {
                     utterance.add(samples.copyOf())
                     utteranceLen += samples.size
                 }
@@ -268,24 +274,38 @@ class ConversationEngine(
                     if (text.isNotBlank()) onPartial(text)
                 }
 
-                // Barge-in: ~0.2 s of real speech plus a couple of words that aren't Del's own echo.
+                // How loud Del's own voice is when it leaks back into the mic (only measured while he talks).
+                val rms = Math.sqrt(sumSq / n).toFloat()
+                recentRms = recentRms * 0.7f + rms * 0.3f
+                if (isDelSpeaking() && !speaking) echoFloor = echoFloor * 0.95f + rms * 0.05f
+
+                // Barge-in: real speech, louder than Del's echo, a couple of words that aren't his own, and (once
+                // Del knows your voice) actually you — not a video or someone else in the room.
                 if (!bargedThisTurn && isDelSpeaking() && speechFrames >= 6 &&
-                    text.split(' ').count { it.isNotBlank() } >= 2 && !isEcho(text)
+                    text.split(' ').count { it.isNotBlank() } >= 2 && !isEcho(text) &&
+                    recentRms > maxOf(0.02f, echoFloor * 2.2f) &&
+                    (voiceprint == null || (utteranceLen >= RATE * 8 / 10 && isOwner(joined(utterance, utteranceLen))))
                 ) {
                     bargedThisTurn = true
                     onBargeIn(text)
                 }
 
                 if (recognizer.isEndpoint(stream)) {
-                    if (text.isNotBlank()) {
-                        if (accurate != null && utteranceLen > 0) {
-                            val audio = FloatArray(utteranceLen)
-                            var o = 0
-                            utterance.forEach { c -> c.copyInto(audio, o); o += c.size }
+                    val audio = if (utteranceLen > 0) joined(utterance, utteranceLen) else null
+                    when {
+                        text.isBlank() -> Unit
+                        // Heard while Del was talking and you didn't cut in: that's his own voice, not yours.
+                        wasDelSpeaking && !bargedThisTurn -> Unit
+                        enrolling != null && audio != null -> enrollWith(audio)
+                        // Not your voice (a video, the TV, someone else): ignore it.
+                        voiceprint != null && audio != null && audio.size >= RATE / 2 && !isOwner(audio) -> onIgnored(text)
+                        accurate != null && audio != null -> {
                             val live = text
                             secondPass.execute { onFinal(accurateText(audio, live)) }
-                        } else onFinal(text)
+                        }
+                        else -> onFinal(text)
                     }
+                    wasDelSpeaking = false
                     utterance.clear()
                     utteranceLen = 0
                     recognizer.reset(stream)
@@ -304,6 +324,95 @@ class ConversationEngine(
         }
     }
 
+    // ---------------- Your voice only (speaker check) ----------------
+
+    @Volatile private var speaker: SpeakerEmbeddingExtractor? = null
+    @Volatile private var voiceprint: FloatArray? = null
+    @Volatile private var echoFloor = 0f
+    @Volatile private var recentRms = 0f
+    @Volatile private var wasDelSpeaking = false
+    /** While teaching Del your voice: the samples so far, and a progress callback (count, done). */
+    @Volatile private var enrolling: MutableList<FloatArray>? = null
+    @Volatile private var enrollProgress: ((Int, Boolean) -> Unit)? = null
+
+    fun speakerModelReady(): Boolean = File(modelDir, SPEAKER_FILE).let { it.exists() && it.length() > 0 }
+    fun hasVoiceprint(): Boolean = File(modelDir, "voiceprint.bin").exists()
+
+    /** Downloads the voice-recognition model (~26 MB, once). */
+    fun downloadSpeaker(onProgress: (Float) -> Unit): Result<Unit> =
+        download(listOf(SPEAKER_FILE to 26_530_589L), SPEAKER_BASE_URL, onProgress).onSuccess { runCatching { loadSpeaker() } }
+
+    private fun loadSpeaker() {
+        if (speaker == null && speakerModelReady()) {
+            speaker = SpeakerEmbeddingExtractor(config = SpeakerEmbeddingExtractorConfig(model = File(modelDir, SPEAKER_FILE).absolutePath, numThreads = 2))
+        }
+        val f = File(modelDir, "voiceprint.bin")
+        if (voiceprint == null && f.exists()) {
+            val b = java.nio.ByteBuffer.wrap(f.readBytes())
+            voiceprint = FloatArray(b.capacity() / 4) { b.getFloat() }
+        }
+    }
+
+    /** Starts teaching Del your voice: say 3 sentences. [onProgress] gets (sentences recorded, finished). */
+    fun startEnrollment(onProgress: (Int, Boolean) -> Unit) {
+        runCatching { loadSpeaker() }
+        enrollProgress = onProgress
+        enrolling = mutableListOf()
+    }
+
+    fun forgetVoice() {
+        voiceprint = null
+        File(modelDir, "voiceprint.bin").delete()
+    }
+
+    private fun enrollWith(audio: FloatArray) {
+        val list = enrolling ?: return
+        if (audio.size < RATE) return // need at least a second of speech
+        embed(audio)?.let { list.add(it) }
+        val done = list.size >= 3
+        if (done) {
+            val dim = list[0].size
+            val avg = FloatArray(dim) { i -> list.sumOf { it[i].toDouble() }.toFloat() / list.size }
+            voiceprint = avg
+            val buf = java.nio.ByteBuffer.allocate(dim * 4).apply { avg.forEach { putFloat(it) } }
+            File(modelDir, "voiceprint.bin").writeBytes(buf.array())
+            enrolling = null
+        }
+        enrollProgress?.invoke(list.size, done)
+        if (done) enrollProgress = null
+    }
+
+    private fun embed(audio: FloatArray): FloatArray? {
+        val ex = speaker ?: return null
+        return runCatching {
+            val st = ex.createStream()
+            try {
+                st.acceptWaveform(audio, RATE)
+                st.inputFinished()
+                if (ex.isReady(st)) ex.compute(st) else null
+            } finally {
+                st.release()
+            }
+        }.getOrNull()
+    }
+
+    /** True if this audio sounds like the enrolled owner (or Del can't tell yet). */
+    private fun isOwner(audio: FloatArray): Boolean {
+        val vp = voiceprint ?: return true
+        val e = embed(audio) ?: return true
+        var dot = 0.0; var a = 0.0; var b = 0.0
+        for (i in vp.indices) { dot += vp[i] * e[i]; a += vp[i] * vp[i]; b += e[i] * e[i] }
+        val sim = dot / (Math.sqrt(a) * Math.sqrt(b) + 1e-9)
+        return sim >= OWNER_THRESHOLD
+    }
+
+    private fun joined(chunks: List<FloatArray>, len: Int): FloatArray {
+        val out = FloatArray(len)
+        var o = 0
+        chunks.forEach { c -> val m = minOf(c.size, len - o); if (m > 0) { c.copyInto(out, o, 0, m); o += m } }
+        return out
+    }
+
     /** Model output is UPPERCASE without punctuation; make it read naturally. */
     private fun tidy(raw: String): String {
         val t = raw.trim().lowercase()
@@ -318,6 +427,12 @@ class ConversationEngine(
         /** Prepared once by this repo's GitHub workflow from sherpa-onnx's published models. */
         private const val MODEL_BASE_URL =
             "https://github.com/giomagracia-creator/delamain-android/releases/download/voice-models-v1"
+
+        private const val SPEAKER_FILE = "wespeaker_en_voxceleb_resnet34_LM.onnx"
+        /** WeSpeaker ResNet34 (English, Apache-2.0), published by sherpa-onnx. */
+        private const val SPEAKER_BASE_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models"
+        /** How close a voice must be to yours (cosine similarity). */
+        private const val OWNER_THRESHOLD = 0.45
 
         private const val ACCURATE_BASE_URL =
             "https://github.com/giomagracia-creator/delamain-android/releases/download/voice-models-accurate-v1"
