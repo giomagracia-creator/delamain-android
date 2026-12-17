@@ -235,6 +235,7 @@ class ConversationEngine(
         var lastText = ""
         var speechFrames = 0
         var bargedThisTurn = false
+        var delWasTalking = false
         // Audio of the sentence in progress, for the accurate second pass (capped at 30 s).
         val utterance = ArrayList<FloatArray>()
         var utteranceLen = 0
@@ -259,7 +260,17 @@ class ConversationEngine(
                 while (!vad.empty()) vad.pop()
                 speechFrames = if (speaking) speechFrames + 1 else 0
 
-                if (isDelSpeaking() && speechFrames > 0) wasDelSpeaking = true
+                // When Del finishes talking (and you didn't cut in), start a clean segment so your reply isn't
+                // thrown away together with the tail of his own voice.
+                val delNow = isDelSpeaking()
+                if (delWasTalking && !delNow && !bargedThisTurn) {
+                    recognizer.reset(stream)
+                    utterance.clear(); utteranceLen = 0
+                    lastText = ""
+                    wasDelSpeaking = false
+                }
+                delWasTalking = delNow
+                if (delNow && speechFrames > 0) wasDelSpeaking = true
                 if ((accurate != null || voiceprint != null || enrolling != null) && utteranceLen < RATE * 30) {
                     utterance.add(samples.copyOf())
                     utteranceLen += samples.size
