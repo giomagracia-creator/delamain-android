@@ -50,10 +50,11 @@ object ScreenFeed {
     /** Called for every accessibility event. Cheap: real work is debounced in [refresh]. */
     fun onEvent(service: DelamainAccessibilityService, event: AccessibilityEvent) {
         val now = System.currentTimeMillis()
+        val pkg = event.packageName?.toString().orEmpty()
+        // Del's own floating windows animate constantly; they must not count as "the screen is changing".
+        if (pkg == service.packageName) return
         lastEventAt = now
         version++
-        val pkg = event.packageName?.toString().orEmpty()
-        if (pkg == service.packageName) return
 
         // You acting during a task: a tap, scroll or typing Del didn't cause.
         if (taskRunning && now > delActingUntil && !_userTookOver.value &&
@@ -62,8 +63,12 @@ object ScreenFeed {
         ) {
             _userTookOver.value = true
         }
-        scheduleRefresh(service)
+        // Reading the screen costs a little, so only while Del is working, you're sharing, or a check needs it.
+        if (taskRunning || sharing.value || keepFresh) scheduleRefresh(service)
     }
+
+    /** Keep the live list updated even when idle (used by the self-test). */
+    @Volatile var keepFresh = false
 
     @Volatile private var refreshQueued = false
 

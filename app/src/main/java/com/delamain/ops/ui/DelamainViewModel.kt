@@ -1040,6 +1040,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             _uiState.update { it.copy(liveStep = "Self-test: auditing features…") }
             val feed = com.delamain.ops.bridge.ScreenFeed
             val svc = DelamainAccessibilityService.instance
+            feed.keepFresh = true
 
             // Screen control itself.
             val bridgeLevel = com.delamain.ops.bridge.BridgeStatus.accessibility(app)
@@ -1100,6 +1101,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                     "rolling record ${if (ctx.isNotBlank()) "filled" else "empty"} · payment apps excluded: $bankBlocked")
             }
             DelamainAccessibilityService.instance?.screen?.globalAction("home")
+            feed.keepFresh = false
 
             // Routines & watches (created and removed again).
             val rt = runCatching {
