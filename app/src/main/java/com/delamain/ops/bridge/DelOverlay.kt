@@ -39,6 +39,8 @@ import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -483,6 +485,7 @@ class DelOverlay(private val service: AccessibilityService) {
         val speech = when {
             reactLine.isNotBlank() -> reactLine
             st.isBusy && !st.liveStep.isNullOrBlank() -> shortLine(st.liveStep.orEmpty())
+            !st.isBusy && ScreenFeed.sharing.value -> "👁 Watching with you"
             !st.isBusy -> shownReply
             else -> ""
         }.replace(Regex("[*_`#]"), "").trim()
@@ -629,6 +632,19 @@ class DelOverlay(private val service: AccessibilityService) {
                         Modifier.weight(1f),
                         highlight = if (listening) tint else null
                     ) { OverlayBus.commands.tryEmit(OverlayCommand.ToggleMic) }
+                }
+                val sharing by ScreenFeed.sharing.collectAsState()
+                val tookOver by ScreenFeed.userTookOver.collectAsState()
+                Spacer(modifier = Modifier.height(8.dp))
+                BigButton(
+                    Icons.Default.Visibility, if (sharing) "Stop sharing screen" else "Share screen", Modifier.fillMaxWidth(),
+                    highlight = if (sharing) Color(0xFF00E5FF) else null
+                ) { OverlayBus.commands.tryEmit(OverlayCommand.ToggleShare) }
+                if (tookOver && st.isBusy) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    BigButton(Icons.Default.PlayArrow, "Del, go", Modifier.fillMaxWidth(), highlight = Color(0xFF00E676)) {
+                        OverlayBus.commands.tryEmit(OverlayCommand.Resume)
+                    }
                 }
                 if (st.isBusy) {
                     Spacer(modifier = Modifier.height(8.dp))

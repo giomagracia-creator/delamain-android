@@ -29,6 +29,10 @@ sealed interface OverlayCommand {
     data object StopTask : OverlayCommand
     /** Stop talking right now. */
     data object Hush : OverlayCommand
+    /** Hand control back to Del after you took over. */
+    data object Resume : OverlayCommand
+    /** Live screen sharing on/off. */
+    data object ToggleShare : OverlayCommand
 }
 
 /**

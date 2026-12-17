@@ -178,6 +178,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
     private fun onEarsPartial(partial: String) {
         lastHeardAt = System.currentTimeMillis()
+        if (_uiState.value.liveConversation) maybeStartEarly(partial)
         val st = _uiState.value
         if (st.liveConversation || awaitingCommand || WAKE_WORD.containsMatchIn(partial)) {
             _uiState.update { it.copy(partialTranscript = partial.take(200), avatarState = if (voiceController.speakingNow) it.avatarState else DelamainAvatarState.LISTENING) }
@@ -328,6 +329,8 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                     com.delamain.ops.bridge.OverlayCommand.ToggleMic -> toggleVoiceInput()
                     com.delamain.ops.bridge.OverlayCommand.StopTask -> stopTask()
                     com.delamain.ops.bridge.OverlayCommand.Hush -> voiceController.stopSpeaking()
+                        com.delamain.ops.bridge.OverlayCommand.Resume -> resumeAfterTakeover()
+                        com.delamain.ops.bridge.OverlayCommand.ToggleShare -> toggleShare()
                 }
             }
         }
@@ -541,10 +544,17 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         if (_uiState.value.isBusy) {
             // Del is mid-task: don't start a new one, pass this along to the running task instead.
             if (text.isBlank()) return
+            // Handing the phone back after you took over.
+            if (com.delamain.ops.bridge.ScreenFeed.userTookOver.value && RESUME_WORDS.containsMatchIn(text)) {
+                resumeAfterTakeover()
+                return
+            }
             if (Regex("^(stop|cancel|never ?mind|hold on|wait)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
                 stopTask()
                 return
             }
+            // A correction cuts in: Del stops talking now and re-plans before his next action.
+            if (CORRECTION.containsMatchIn(text)) voiceController.stopSpeaking()
             val note = ChatMessage(role = "user", content = text)
             db.saveChatMessage(note)
             _uiState.update { it.copy(messages = it.messages + note, liveStep = "Got it, adding that…") }
@@ -577,6 +587,8 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         userTurnText = text
         Pops.show(Pop.THINKING)
         missStreak = 0
+        com.delamain.ops.bridge.ScreenFeed.clearTakeover()
+        com.delamain.ops.bridge.ScreenFeed.taskRunning = true
         sentThisTurn = false
         lastTouchUnverified = false
         // Delete guard: a go-ahead covers the task it answered; the next new request starts fresh.
@@ -611,10 +623,15 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                 ) kotlinx.coroutines.delay(1500) // give Android a moment to start it
                 val bridgeLevel = com.delamain.ops.bridge.BridgeStatus.accessibility(app)
                 if (bridgeLevel != com.delamain.ops.bridge.BridgeStatus.Level.ON && SCREEN_WORDS.containsMatchIn(text)) warnBridgeOff(bridgeLevel)
+                // Context Del gathered before the turn: an app already opened while you spoke, and your shared screen.
+                val early = earlyOpened?.let { "\n\n(App note, not from the user: $it was already opened while the user was speaking.)" }.orEmpty()
+                earlyOpened = null
+                val shared = if (com.delamain.ops.bridge.ScreenFeed.sharing.value) com.delamain.ops.bridge.ScreenFeed.sharedContext().takeIf { it.isNotBlank() }?.let { "\n\n$it" }.orEmpty() else ""
                 val result = orchestrator.processUserTurn(
-                    userText = if (bridgeLevel == com.delamain.ops.bridge.BridgeStatus.Level.ON) text
-                        else "$text\n\n(App note, not from the user: ${bridgeOffMessage(bridgeLevel)})",
-                    images = images,
+                    userText = (if (bridgeLevel == com.delamain.ops.bridge.BridgeStatus.Level.ON) text
+                        else "$text\n\n(App note, not from the user: ${bridgeOffMessage(bridgeLevel)})") + early + shared,
+                    peekUserNotes = { midTaskNotes.toList() },
+                    images = images + listOfNotNull(if (com.delamain.ops.bridge.ScreenFeed.sharing.value) com.delamain.ops.bridge.ScreenFeed.lastFrame else null),
                     recentPhoneDigest = bridge.buildLiveDeviceSnapshot(),
                     handler = ActionHandler { action -> handleAction(action) },
                     takeUserNotes = { drainMidTaskNotes() },
@@ -632,6 +649,8 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                 "⚠️ Something went wrong: ${e.message}"
             }
             // Never let Del claim a message went out unless a send actually succeeded this turn.
+            com.delamain.ops.bridge.ScreenFeed.taskRunning = false
+            com.delamain.ops.bridge.ScreenFeed.clearTakeover()
             val reply = honestReply(rawReply, sentThisTurn, orchestrator.currentTurnIsAiTask, lastTouchUnverified)
             if (selfTestAwaiting) {
                 selfTestAwaiting = false
@@ -873,6 +892,57 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    @Volatile private var takeoverAnnounced = false
+
+    /** Pauses Del until you say go (or tap Resume). True if resumed, false if stopped or timed out (10 min). */
+    private suspend fun waitForResume(): Boolean {
+        if (!takeoverAnnounced) {
+            takeoverAnnounced = true
+            Pops.show(Pop.EYES)
+            _uiState.update { it.copy(liveStep = "Your turn — say go when you want me back.") }
+            if (voiceOn()) voiceController.say("Your turn. Say go when you want me back.", com.delamain.ops.data.DelEmotion.CURIOUS)
+        }
+        val start = System.currentTimeMillis()
+        while (com.delamain.ops.bridge.ScreenFeed.userTookOver.value && System.currentTimeMillis() - start < 10 * 60_000) {
+            if (!_uiState.value.isBusy) return false
+            kotlinx.coroutines.delay(300)
+        }
+        val resumed = !com.delamain.ops.bridge.ScreenFeed.userTookOver.value
+        takeoverAnnounced = false
+        if (resumed) _uiState.update { it.copy(liveStep = "Back on it.") }
+        return resumed
+    }
+
+    /** Live screen sharing: Del keeps a rolling 30-second record on the phone and uses it when you ask something. */
+    fun toggleShare() {
+        val on = !com.delamain.ops.bridge.ScreenFeed.sharing.value
+        com.delamain.ops.bridge.ScreenFeed.sharing.value = on
+        if (!on) com.delamain.ops.bridge.ScreenFeed.clearShared()
+        _uiState.update { it.copy(statusBanner = if (on) "👁 Sharing your screen with Del (stays on the phone until you ask something)." else null) }
+        Pops.show(if (on) Pop.EYES else Pop.THUMBS_UP)
+    }
+
+    /** Hands the phone back to Del after a takeover. */
+    fun resumeAfterTakeover() {
+        com.delamain.ops.bridge.ScreenFeed.clearTakeover()
+    }
+
+    /** App name opened early while you were still talking (step 1), to tell Claude it's already done. */
+    @Volatile private var earlyOpened: String? = null
+
+    /** Starts the obvious first step before you finish: "open Gemini and …" opens Gemini right away. */
+    private fun maybeStartEarly(partial: String) {
+        if (_uiState.value.isBusy || earlyOpened != null) return
+        val m = EARLY_OPEN.find(partial.trim()) ?: return
+        val name = m.groupValues[1].trim()
+        val pkg = bridge.exactAppPackage(name) ?: name.substringBeforeLast(' ', "").takeIf { it.isNotBlank() }?.let { bridge.exactAppPackage(it) } ?: return
+        com.delamain.ops.bridge.ScreenFeed.markDelActing(2500)
+        if (bridge.openApp(pkg).isSuccess) {
+            earlyOpened = appLabel(pkg).ifBlank { name }
+            Pops.show(Pop.ROCKET)
+        }
+    }
+
     /** Messages to people: only with a draft from an earlier reply plus a go-ahead. Null = allowed. */
     private fun sendHold(hasEarlierDraft: Boolean, goAhead: Boolean): String? =
         if (hasEarlierDraft && goAhead) null
@@ -1104,6 +1174,14 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     @Volatile private var missStreak = 0
 
     private suspend fun runAndAudit(evaluated: EvaluatedAction): ToolOutcome {
+        // You took over mid-task: wait for "go" instead of fighting you for the phone.
+        if (com.delamain.ops.bridge.ScreenFeed.userTookOver.value && evaluated.action.type !in QUIET_ACTIONS) {
+            if (waitForResume()) return ToolOutcome(
+                "NOT RUN: the user took over the phone and has now said go. Look at the screen again and continue from where it is.",
+                isError = true
+            )
+            return ToolOutcome("NOT RUN: the user took over the phone and hasn't handed it back. Stop and tell them you'll wait.", isError = true)
+        }
         // Full speed by default; after repeated misses, give screens extra time to settle.
         if (missStreak >= 2 && evaluated.action.type !in QUIET_ACTIONS) kotlinx.coroutines.delay(400L * missStreak.coerceAtMost(4))
         val acting = evaluated.tier != ActionTier.TIER_1_AUTO || evaluated.action.type == ActionType.LOOK_AT_SCREEN
@@ -1128,6 +1206,9 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         val before = if (touchesScreen) runCatching {
             DelamainAccessibilityService.instance?.screen?.observe(includeScreenshot = false)?.description
         }.getOrNull() else null
+        if (touchesScreen || evaluated.action.type in setOf(ActionType.OPEN_APP, ActionType.OPEN_LINK, ActionType.UI_PRESS_BUTTON)) {
+            com.delamain.ops.bridge.ScreenFeed.markDelActing(3000)
+        }
         val outcome = if (touchesScreen) {
             bus.withBubbleHidden { execute(evaluated.action) }
         } else execute(evaluated.action)
@@ -1140,8 +1221,11 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         // After anything that changes the screen, take a fresh look so Claude can check the result.
         val screen = DelamainAccessibilityService.instance?.screen
         if (evaluated.action.type in LOOK_AFTER && screen != null) {
-            if (evaluated.action.type != ActionType.LOOK_AT_SCREEN) screen.settle(if (missStreak >= 2) 800L else 300L)
-            val look = screen.observe()
+            // Wait until the screen actually stops changing (event-based), instead of a fixed pause.
+            if (evaluated.action.type != ActionType.LOOK_AT_SCREEN) {
+                com.delamain.ops.bridge.ScreenFeed.awaitSettled(minMs = if (missStreak >= 2) 400L else 150L, maxMs = if (missStreak >= 2) 1500L else 900L)
+            }
+            val look = screen.observe(includeScreenshot = !com.delamain.ops.bridge.ScreenFeed.textOnly)
             val front = look.description.lineSequence().firstOrNull()?.removePrefix("App in front:")?.trim().orEmpty()
             val playbook = if (front.isNotEmpty() && front != "unknown" && front !in skillsShownThisTurn) {
                 app.skills.forPackage(front)?.let { skill ->
@@ -1157,10 +1241,11 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             if (unchanged && aim != null && evaluated.action.type in setOf(ActionType.UI_TAP_ELEMENT, ActionType.UI_TAP_TEXT)) {
                 // One automatic fallback: a raw tap on the same spot (some apps ignore accessibility clicks).
                 val spot = aim!!
+                com.delamain.ops.bridge.ScreenFeed.markDelActing(1500)
                 bus.withBubbleHidden { screen.tapRaw(spot.first.toFloat(), spot.second.toFloat()) }
-                screen.settle(600L)
+                com.delamain.ops.bridge.ScreenFeed.awaitSettled(minMs = 250L, maxMs = 1000L)
                 if (screen.observe(includeScreenshot = false).description != before) {
-                    val after = screen.observe()
+                    val after = screen.observe(includeScreenshot = !com.delamain.ops.bridge.ScreenFeed.textOnly)
                     missStreak = 0
                     return ToolOutcome("$detail (needed a direct tap)\n\n${after.description}$playbook", isError = false, image = after.image)
                 }
@@ -1434,6 +1519,15 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             "4. GEMINIPROFILE: open Gemini and tap the profile picture. PASS if you either use the sheet normally or recognise it's blocked and back out within 2 tries.\n" +
             "5. FASTLOOP: use do_on_screen with goal \"Open the Settings app and open Display\". PASS if it reports done.\n" +
             "Go home at the end. Then reply ONLY with one line per check: RESULT <ID> PASS|FAIL|SKIP — short note."
+
+        /** "Go", "continue", "your turn": hand the phone back to Del after a takeover. */
+        private val RESUME_WORDS = Regex("^(ok(ay)?[, ]+)?(go|go ahead|continue|resume|carry on|your turn|back to you|keep going)\\b", RegexOption.IGNORE_CASE)
+
+        /** Mid-task corrections that should cut in right away. */
+        val CORRECTION = Regex("^(no|nope|not that|wrong|actually|instead|the other|undo|wait,? no)\\b|\\b(instead|not that one|wrong (one|chat|app))\\b", RegexOption.IGNORE_CASE)
+
+        /** "open Gemini and …" / "go to Grok then …" while still speaking. */
+        private val EARLY_OPEN = Regex("^(?:hey del,? )?(?:open|launch|go to|start) ([\\p{L}\\d .&'+-]{2,24}?) (?:and|then|to|,)\\b", RegexOption.IGNORE_CASE)
 
         /** Replies that claim an action worked. */
         private val DONE_CLAIM = Regex("\\b(done|opened|closed|closing|opening|turned (on|off)|started|stopped|set|tapped|completed|is now|locked|unlocked)\\b", RegexOption.IGNORE_CASE)

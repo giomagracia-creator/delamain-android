@@ -101,6 +101,7 @@ class DelExtras(
                 com.delamain.ops.ui.DelamainViewModel.isMessagingApp(front) ->
                     text(Result.failure(IllegalStateException("This is a messaging app — use draft_message and wait for the user's send.")))
                 else -> {
+                    com.delamain.ops.bridge.ScreenFeed.markDelActing(4000)
                     val r = svc.screen.sendInChat()
                     delay(600)
                     val obs = svc.screen.observe()

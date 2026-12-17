@@ -47,7 +47,9 @@ class DelamainOrchestrator(
         handler: ActionHandler,
         onProgress: (String) -> Unit,
         /** Extra things the user said or typed while Del was working; drained each step. */
-        takeUserNotes: () -> List<String> = { emptyList() }
+        takeUserNotes: () -> List<String> = { emptyList() },
+        /** Looks at those notes without using them up (to spot corrections that should cut in). */
+        peekUserNotes: () -> List<String> = { emptyList() }
     ): TurnResult {
         // A request naming another AI is a job to hand off; words like "explain" or "compare" are for that AI, not Del.
         // Short follow-ups ("tell it shorter", "ask again") right after an AI hand-off stay with that AI.
@@ -147,9 +149,21 @@ class DelamainOrchestrator(
             }
 
             conversation.add(ClaudeClient.assistantMessage(turn.rawAssistantContent))
+            // A correction arrived while Claude was deciding: don't run stale actions, re-plan with it.
+            if (peekUserNotes().any { com.delamain.ops.ui.DelamainViewModel.CORRECTION.containsMatchIn(it) }) {
+                val notes = takeUserNotes()
+                actionLog.add("↺ re-planned after a correction: ${notes.joinToString(" / ").take(80)}")
+                val skipped = turn.toolCalls.map { c ->
+                    ToolResult(c.id, "NOT RUN: the user corrected you mid-step. Re-plan from the current screen using their correction.", false, null)
+                }
+                conversation.add(ClaudeClient.toolResults(skipped, notes))
+                continue
+            }
             val results = turn.toolCalls.map { call ->
                 if (call.name == "do_on_screen") {
-                    val out = fastPilot.run(call.input["goal"]?.toString()?.trim('"').orEmpty(), handler, onProgress)
+                    val out = fastPilot.run(call.input["goal"]?.toString()?.trim('"').orEmpty(), handler, onProgress) {
+                        peekUserNotes().firstOrNull { com.delamain.ops.ui.DelamainViewModel.CORRECTION.containsMatchIn(it) }
+                    }
                     actionLog.add("${if (out.output.startsWith("FAST LOOP DONE")) "✓" else "↗"} do_on_screen: ${out.output.lineSequence().first().take(90)}")
                     return@map out.copy(id = call.id)
                 }
@@ -363,6 +377,8 @@ class DelamainOrchestrator(
         - Connector setup ("connect Notion", "add a connector"): never use the Claude app's Settings → Connectors (it
           opens a blank black screen). Open Del's own Brain tab with open_link "delamain://brain" and tell the user
           to connect it there.
+        - A result saying NOT RUN because the user took over or corrected you: look at the screen again and continue
+          from where things are now, following their correction.
         - Chat screens: tap by element number (tap_element), never coordinates, and check the screen after each tap.
           To type, tap the message box by number first if type_text says nothing is focused, then type again.
         - In AI apps and bot chats, send with send_in_ai_chat (it finds Send and confirms the post).

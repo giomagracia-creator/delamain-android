@@ -52,6 +52,7 @@ class DelamainAccessibilityService : AccessibilityService() {
             ) {
                 updateKeyboardState()
             }
+            event?.let { ScreenFeed.onEvent(this, it) }
             val pkg = event?.packageName?.toString() ?: return
             if (PolicyEngine.isPackageBlocked(pkg)) {
                 latestScreenPackage = "BLOCKED_SENSITIVE_APP"

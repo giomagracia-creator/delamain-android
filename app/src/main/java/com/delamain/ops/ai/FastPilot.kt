@@ -21,7 +21,22 @@ class FastPilot(private val client: ClaudeClient, private val vault: SecureVault
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    suspend fun run(goal: String, handler: ActionHandler, onProgress: (String) -> Unit): ToolResult {
+    suspend fun run(
+        goal: String,
+        handler: ActionHandler,
+        onProgress: (String) -> Unit,
+        /** A correction you said mid-run, if any (hands control straight back). */
+        correction: () -> String? = { null }
+    ): ToolResult {
+        com.delamain.ops.bridge.ScreenFeed.textOnly = true
+        try {
+            return runLoop(goal, handler, onProgress, correction)
+        } finally {
+            com.delamain.ops.bridge.ScreenFeed.textOnly = false
+        }
+    }
+
+    private suspend fun runLoop(goal: String, handler: ActionHandler, onProgress: (String) -> Unit, correction: () -> String?): ToolResult {
         val history = mutableListOf<String>()
         var screen = handler.handle(ProposedAction(type = ActionType.LOOK_AT_SCREEN, reason = "fast loop")).output
         var lastScreen = ""
@@ -29,6 +44,7 @@ class FastPilot(private val client: ClaudeClient, private val vault: SecureVault
         var lastImage: ImageAttachment? = null
 
         for (step in 1..MAX_STEPS) {
+            correction()?.let { return handBack("the user corrected you: \"${it.take(120)}\"", history, handler) }
             val fingerprint = screen.lines().filter { it.startsWith("[") }.joinToString("\n")
             sameCount = if (fingerprint == lastScreen && step > 1) sameCount + 1 else 0
             lastScreen = fingerprint
@@ -98,14 +114,16 @@ class FastPilot(private val client: ClaudeClient, private val vault: SecureVault
             }
             history.add("$step. $label -> $result")
             lastImage = outcome.image
-            screen = if (outcome.image != null) outcome.output
-                else handler.handle(ProposedAction(type = ActionType.LOOK_AT_SCREEN, reason = "fast loop")).output
+            screen = if (outcome.output.contains("\n[")) outcome.output
+                else com.delamain.ops.bridge.ScreenFeed.fresh()?.text
+                    ?: handler.handle(ProposedAction(type = ActionType.LOOK_AT_SCREEN, reason = "fast loop")).output
         }
         return handBack("step limit reached", history, handler)
     }
 
     /** Hands control back to the main brain with what happened and a fresh screenshot. */
     private suspend fun handBack(why: String, history: List<String>, handler: ActionHandler): ToolResult {
+        com.delamain.ops.bridge.ScreenFeed.textOnly = false
         val look = handler.handle(ProposedAction(type = ActionType.LOOK_AT_SCREEN, reason = "escalate"))
         return ToolResult(
             "",
