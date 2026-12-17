@@ -2,6 +2,7 @@ package com.delamain.ops.bridge
 
 import android.view.accessibility.AccessibilityEvent
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -69,13 +70,16 @@ object ScreenFeed {
     private fun scheduleRefresh(service: DelamainAccessibilityService) {
         if (refreshQueued) return
         refreshQueued = true
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+        scope.launch {
+            delay(250)
             refreshQueued = false
             runCatching { refresh(service) }
-        }, 250)
+        }
     }
 
-    private fun refresh(service: DelamainAccessibilityService) {
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main + kotlinx.coroutines.SupervisorJob())
+
+    private suspend fun refresh(service: DelamainAccessibilityService) {
         val pkg = service.rootInActiveWindow?.packageName?.toString().orEmpty()
         if (pkg.isBlank() || pkg == service.packageName) return
         val blocked = PolicyEngine.isPackageBlocked(pkg)
