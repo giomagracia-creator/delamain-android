@@ -186,7 +186,10 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
     private fun onEarsPartial(partial: String) {
         lastHeardAt = System.currentTimeMillis()
-        if (_uiState.value.liveConversation) maybeStartEarly(partial)
+        if (_uiState.value.liveConversation) {
+            viewModelScope.launch(Dispatchers.IO) { orchestrator.prewarm() }
+            maybeStartEarly(partial); maybeEarlyIntent(partial)
+        }
         val st = _uiState.value
         if (st.liveConversation || awaitingCommand || WAKE_WORD.containsMatchIn(partial)) {
             _uiState.update { it.copy(partialTranscript = partial.take(200), avatarState = if (voiceController.speakingNow) it.avatarState else DelamainAvatarState.LISTENING) }
@@ -663,7 +666,9 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         taskApproved = false
         userTurnText = text
         Pops.show(Pop.THINKING)
+        earlyJob?.cancel()
         missStreak = 0
+        turnSteps = mutableListOf()
         com.delamain.ops.bridge.ScreenFeed.clearTakeover()
         com.delamain.ops.bridge.ScreenFeed.taskRunning = true
         sentThisTurn = false
@@ -701,12 +706,19 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                 val bridgeLevel = com.delamain.ops.bridge.BridgeStatus.accessibility(app)
                 if (bridgeLevel != com.delamain.ops.bridge.BridgeStatus.Level.ON && SCREEN_WORDS.containsMatchIn(text)) warnBridgeOff(bridgeLevel)
                 // Context Del gathered before the turn: an app already opened while you spoke, and your shared screen.
-                val early = earlyOpened?.let { "\n\n(App note, not from the user: $it was already opened while the user was speaking.)" }.orEmpty()
+                val early = earlyOpened?.let { "\n\n(App note, not from the user: already done while the user was speaking: $it.)" }.orEmpty()
                 earlyOpened = null
+                // A saved route for this exact kind of request: replay it with no model call.
+                val routed = if (attachmentUris.isEmpty() && early.isEmpty()) tryRoute(text) else null
+                if (routed?.first != null) {
+                    actions = routed.first!!.second
+                    routed.first!!.first
+                } else {
+                val routeNote = routed?.second?.let { "\n\n(App note, not from the user: $it)" }.orEmpty()
                 val shared = if (com.delamain.ops.bridge.ScreenFeed.sharing.value) com.delamain.ops.bridge.ScreenFeed.sharedContext().takeIf { it.isNotBlank() }?.let { "\n\n$it" }.orEmpty() else ""
                 val result = orchestrator.processUserTurn(
                     userText = (if (bridgeLevel == com.delamain.ops.bridge.BridgeStatus.Level.ON) text
-                        else "$text\n\n(App note, not from the user: ${bridgeOffMessage(bridgeLevel)})") + early + shared,
+                        else "$text\n\n(App note, not from the user: ${bridgeOffMessage(bridgeLevel)})") + early + shared + routeNote,
                     peekUserNotes = { midTaskNotes.toList() },
                     images = images + listOfNotNull(if (com.delamain.ops.bridge.ScreenFeed.sharing.value) com.delamain.ops.bridge.ScreenFeed.lastFrame else null),
                     recentPhoneDigest = bridge.buildLiveDeviceSnapshot(),
@@ -719,7 +731,9 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                     }
                 )
                 actions = result.actionSummary
+                maybeSaveRoute(text, result.replyText, result.actionSummary)
                 result.replyText
+                }
             } catch (e: CancellationException) {
                 "Stopped."
             } catch (e: Exception) {
@@ -1024,6 +1038,105 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    // ---------------- Saved routes (habit memory) ----------------
+
+    /** Steps that worked this turn, for saving as a route. Null = this turn can't become a route. */
+    private var turnSteps: MutableList<com.delamain.ops.data.Habits.Step>? = mutableListOf()
+
+    private fun recordStep(action: ProposedAction, tapLabel: String?) {
+        val steps = turnSteps ?: return
+        val step = when (action.type) {
+            ActionType.OPEN_APP -> DelamainAccessibilityService.instance?.rootInActiveWindow?.packageName?.toString()
+                ?.let { com.delamain.ops.data.Habits.Step("open", it) }
+                ?: bridge.exactAppPackage(action.target)?.let { com.delamain.ops.data.Habits.Step("open", it) }
+            ActionType.UI_TAP_ELEMENT, ActionType.UI_TAP_TEXT -> tapLabel?.takeIf { it.length in 2..60 }?.let { com.delamain.ops.data.Habits.Step("tap", it) }
+            ActionType.UI_SCROLL -> com.delamain.ops.data.Habits.Step("scroll", action.target)
+            ActionType.UI_PRESS_BUTTON -> com.delamain.ops.data.Habits.Step("key", action.target)
+            ActionType.LOOK_AT_SCREEN, ActionType.UI_WAIT -> return
+            else -> null
+        }
+        if (step == null) turnSteps = null else steps.add(step)
+    }
+
+    /** After a successful screen-only task, remember the steps for next time. */
+    private fun maybeSaveRoute(request: String, reply: String, summary: String) {
+        val steps = turnSteps
+        turnSteps = mutableListOf()
+        if (steps == null || steps.none { it.type == "tap" } || reply.startsWith("⚠️") || reply.trimEnd().endsWith("?")) return
+        if (orchestrator.currentTurnIsAiTask || lastTouchUnverified) return
+        val allowed = setOf("look_at_screen", "open_app", "tap_element", "tap_text", "scroll", "press_button", "wait", "do_on_screen", "wait_for_screen")
+        val used = summary.lines().mapNotNull { Regex("^[✓✗↗↺] ([a-z_]+)").find(it)?.groupValues?.get(1) }
+        if (used.any { it !in allowed } || summary.lines().any { it.startsWith("✗") }) return
+        app.habits.saveRoute(request, steps)
+    }
+
+    /** Replays a saved route. Returns (reply, summary) on success, or a note for Claude if it stopped partway. */
+    private suspend fun tryRoute(request: String): Pair<Pair<String, String>?, String?>? {
+        val route = app.habits.findRoute(request) ?: return null
+        _uiState.update { it.copy(liveStep = "Using your saved route…") }
+        val started = System.currentTimeMillis()
+        val log = mutableListOf<String>()
+        route.steps.forEachIndexed { i, s ->
+            val action = when (s.type) {
+                "open" -> ProposedAction(type = ActionType.OPEN_APP, target = s.target, reason = "saved route")
+                "tap" -> ProposedAction(type = ActionType.UI_TAP_TEXT, target = s.target, reason = "saved route")
+                "scroll" -> ProposedAction(type = ActionType.UI_SCROLL, target = s.target, reason = "saved route")
+                else -> ProposedAction(type = ActionType.UI_PRESS_BUTTON, target = s.target, reason = "saved route")
+            }
+            val out = handleAction(action)
+            if (out.isError) {
+                turnSteps = mutableListOf()
+                return null to "A saved route for this request stopped at step ${i + 1} (${s.type} \"${s.target}\"): " +
+                    "${out.output.lineSequence().first().take(100)}. Continue from the current screen; the route will be re-learned."
+            }
+            log.add("✓ route ${s.type}: ${s.target}")
+        }
+        app.habits.markUsed(route)
+        turnSteps = mutableListOf()
+        val secs = (System.currentTimeMillis() - started) / 100 / 10.0
+        Pops.show(Pop.SPARKLES)
+        return ("Done (saved route, ${route.steps.size} steps, ${secs}s)." to log.joinToString("\n")) to null
+    }
+
+    // ---------------- Point mode ----------------
+
+    /** Del flies to a button and points at it without tapping. */
+    fun pointAt(label: String): Boolean {
+        val c = DelamainAccessibilityService.instance?.findNodeCenter(label) ?: return false
+        com.delamain.ops.bridge.OverlayBus.focus.value = com.delamain.ops.bridge.FocusPoint(c.first, c.second, "point")
+        Pops.show(Pop.EYES)
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(4000)
+            if (com.delamain.ops.bridge.OverlayBus.focus.value?.kind == "point") com.delamain.ops.bridge.OverlayBus.focus.value = null
+        }
+        return true
+    }
+
+    // ---------------- Early start on anything ----------------
+
+    private var earlyJob: Job? = null
+
+    /** While you're still talking, a fast model picks a safe first step (open the app, go back, scroll…). */
+    private fun maybeEarlyIntent(partial: String) {
+        earlyJob?.cancel()
+        if (_uiState.value.isBusy || earlyOpened != null || partial.split(' ').size < 4 || isInstantCommand(partial)) return
+        earlyJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(650)
+            if (_uiState.value.isBusy || earlyOpened != null) return@launch
+            val step = kotlinx.coroutines.withContext(Dispatchers.IO) { orchestrator.earlyIntent(partial) } ?: return@launch
+            com.delamain.ops.bridge.ScreenFeed.markDelActing(2500)
+            val done: String? = when (step.first) {
+                "open_app" -> bridge.exactAppPackage(step.second)?.let { pkg -> if (bridge.openApp(pkg).isSuccess) "opened ${appLabel(pkg).ifBlank { step.second }}" else null }
+                "key" -> if (step.second in setOf("back", "home", "notifications")) DelamainAccessibilityService.instance?.screen?.globalAction(step.second)
+                    ?.getOrNull()?.let { "pressed ${step.second}" } else null
+                "scroll" -> if (step.second in setOf("up", "down")) DelamainAccessibilityService.instance?.screen?.scroll(step.second)
+                    ?.getOrNull()?.let { "scrolled ${step.second}" } else null
+                else -> null
+            }
+            if (done != null && earlyOpened == null) { earlyOpened = done; Pops.show(Pop.ROCKET) }
+        }
+    }
+
     /** Runs a plain phone command straight away. Returns false if it isn't one (then Claude handles it). */
     private fun quickCommand(raw: String): Boolean {
         val t = normalizeCommand(raw)
@@ -1048,6 +1161,16 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             Regex("^(open )?quick settings$").matches(t) -> "quick_settings"
             Regex("^(take a )?screenshot$").matches(t) -> "screenshot"
             else -> null
+        }
+        // Point mode: "where is Wi-Fi", "show me where Display is" → Del points, doesn't tap.
+        Regex("^(?:where(?: is|'s)|show me(?: where)?|point (?:at|to)) (?:the )?(.{2,40}?)(?: is| button| setting)?$").find(t)?.groupValues?.get(1)?.let { label ->
+            if (pointAt(label)) {
+                val u = ChatMessage(role = "user", content = raw.trim())
+                val r = ChatMessage(role = "delamain", content = "👉 There it is.")
+                db.saveChatMessage(u); db.saveChatMessage(r)
+                _uiState.update { it.copy(messages = it.messages + u + r) }
+                return true
+            }
         }
         val swipe = Regex("^swipe (up|down|left|right)$").find(t)?.groupValues?.get(1)
         val scroll = Regex("^scroll (up|down)( a bit| a little| more)?$").find(t)?.groupValues?.get(1)
@@ -1120,7 +1243,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         val pkg = bridge.exactAppPackage(name) ?: name.substringBeforeLast(' ', "").takeIf { it.isNotBlank() }?.let { bridge.exactAppPackage(it) } ?: return
         com.delamain.ops.bridge.ScreenFeed.markDelActing(2500)
         if (bridge.openApp(pkg).isSuccess) {
-            earlyOpened = appLabel(pkg).ifBlank { name }
+            earlyOpened = "opened " + appLabel(pkg).ifBlank { name }
             Pops.show(Pop.ROCKET)
         }
     }
@@ -1482,9 +1605,14 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         if (touchesScreen || evaluated.action.type in setOf(ActionType.OPEN_APP, ActionType.OPEN_LINK, ActionType.UI_PRESS_BUTTON)) {
             com.delamain.ops.bridge.ScreenFeed.markDelActing(3000)
         }
+        val tapLabel = if (evaluated.action.type in setOf(ActionType.UI_TAP_ELEMENT, ActionType.UI_TAP_TEXT))
+            runCatching { DelamainAccessibilityService.instance?.screen?.tapLabelFor(evaluated.action.type, evaluated.action.target)?.first }.getOrNull()
+                ?.takeIf { it.isNotBlank() } ?: evaluated.action.target.takeIf { evaluated.action.type == ActionType.UI_TAP_TEXT }
+        else null
         val outcome = if (touchesScreen) {
             bus.withBubbleHidden { execute(evaluated.action) }
         } else execute(evaluated.action)
+        if (outcome.isSuccess) recordStep(evaluated.action, tapLabel)
         if (outcome.isSuccess) aim?.let { (x, y) -> bus.tapFx.tryEmit(com.delamain.ops.bridge.FocusPoint(x, y, "tap")) }
         if (acting) _uiState.update { it.copy(avatarState = if (it.isBusy) DelamainAvatarState.THINKING else it.avatarState) }
         val detail = outcome.getOrElse { it.message ?: "Failed" }

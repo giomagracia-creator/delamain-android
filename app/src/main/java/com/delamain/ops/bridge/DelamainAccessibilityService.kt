@@ -108,6 +108,16 @@ class DelamainAccessibilityService : AccessibilityService() {
         return clickOrGestureNode(match)
     }
 
+    /** Screen centre of the button best matching [label] (exact, then close-enough), for pointing at it. */
+    fun findNodeCenter(label: String): Pair<Int, Int>? {
+        val root = rootInActiveWindow ?: return null
+        if (PolicyEngine.isPackageBlocked(root.packageName?.toString().orEmpty())) return null
+        val q = label.trim().lowercase()
+        val node = findMatchingNode(root, listOf(q)) ?: fuzzyMatch(root, q) ?: return null
+        val r = android.graphics.Rect().also { node.getBoundsInScreen(it) }
+        return r.centerX() to r.centerY()
+    }
+
     /**
      * Close-enough matching for spoken labels: "wallpaper and style" finds "Wallpapers and Style",
      * "color palette" finds "Colour palette". Picks the visible label with the best word/letter similarity.

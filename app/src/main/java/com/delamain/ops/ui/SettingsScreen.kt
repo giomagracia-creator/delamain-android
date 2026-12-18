@@ -250,6 +250,10 @@ fun SettingsScreen(
         }
 
         item {
+            SectionCard(title = "SPEED & HABITS") { HabitsPanel() }
+        }
+
+        item {
             SectionCard(title = "ROUTINES & WATCHES") { RoutinesPanel() }
         }
 

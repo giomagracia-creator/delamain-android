@@ -76,7 +76,8 @@ class DelamainOrchestrator(
         val tools = kotlinx.serialization.json.JsonArray(
  DelamainTools.definitions + extras.definitions + listOf(FAST_TOOL) + (if (available.isEmpty()) emptyList() else listOf(useConnectorTool(available)))
         )
-        var model = vault.claudeModel
+        // Fastest mode: plain phone navigation runs on Haiku end to end.
+        var model = if (vault.flag("fastest_mode") && !deep && !aiTask && !team) FALLBACK_MODEL else vault.claudeModel
         var connectorWarning = ""
         for (step in 1..MAX_STEPS) {
             val servers = active.mapNotNull { id ->
@@ -100,6 +101,7 @@ class DelamainOrchestrator(
                 apiKey = vault.anthropicApiKey, model = model, system = system, messages = conversation,
                 tools = tools, mcpServers = withServers, onText = onText
             )
+            lastCallAt = System.currentTimeMillis()
             var result = call(servers)
             if (result.isFailure && step == 1 && early.isEmpty() && isOverloaded(result.exceptionOrNull())) {
                 // Claude busy: wait a moment and retry, then fall back to the fast model for this request.
@@ -210,6 +212,50 @@ class DelamainOrchestrator(
             val target = r.content.substringAfter(" → ", "")
             trigger.length >= 3 && text.contains(trigger, ignoreCase = true) && AI_PLATFORM.containsMatchIn(target)
         }
+
+    /**
+     * While the user is still talking: a fast guess at a safe first step. Returns (kind, value):
+     * ("open_app", name) / ("key", back|home|notifications) / ("scroll", up|down), or null.
+     */
+    suspend fun earlyIntent(partial: String): Pair<String, String>? {
+        val sys = "You guess the obvious FIRST phone step from an unfinished voice request. Reply ONLY with JSON: " +
+            "{\"step\":\"open_app\",\"app\":\"Gemini\"} or {\"step\":\"key\",\"name\":\"back|home|notifications\"} or " +
+            "{\"step\":\"scroll\",\"direction\":\"up|down\"} or {\"step\":\"none\"}. Only when the words clearly say it; " +
+            "never anything that sends, deletes, pays or types. When unsure: none."
+        val turn = client.send(
+            apiKey = vault.anthropicApiKey, model = FALLBACK_MODEL, system = sys,
+            messages = listOf(ClaudeClient.userMessage("Unfinished request: \"$partial\"")),
+            tools = kotlinx.serialization.json.JsonArray(emptyList()), maxTokens = 60
+        ).getOrNull() ?: return null
+        val t = turn.text
+        val o = runCatching {
+            kotlinx.serialization.json.Json.parseToJsonElement(t.substring(t.indexOf('{'), t.lastIndexOf('}') + 1)) as kotlinx.serialization.json.JsonObject
+        }.getOrNull() ?: return null
+        fun f(k: String) = o[k]?.toString()?.trim('"').orEmpty()
+        return when (f("step")) {
+            "open_app" -> "open_app" to f("app")
+            "key" -> "key" to f("name")
+            "scroll" -> "scroll" to f("direction")
+            else -> null
+        }?.takeIf { it.second.isNotBlank() }
+    }
+
+    @Volatile private var lastCallAt = 0L
+
+    /** Gets Claude's cache of Del's instructions ready when you start talking after a break (cache lasts ~5 min). */
+    suspend fun prewarm() {
+        if (System.currentTimeMillis() - lastCallAt < 240_000 || vault.anthropicApiKey.isBlank()) return
+        lastCallAt = System.currentTimeMillis()
+        runCatching {
+            client.send(
+                apiKey = vault.anthropicApiKey, model = vault.claudeModel,
+                system = buildSystemPrompt(buildSharedContext("", false), false),
+                messages = listOf(ClaudeClient.userMessage("(warm-up, reply with ok)")),
+                tools = kotlinx.serialization.json.JsonArray(DelamainTools.definitions + extras.definitions + listOf(FAST_TOOL)),
+                maxTokens = 16
+            )
+        }
+    }
 
     private fun isOverloaded(e: Throwable?): Boolean {
         val m = e?.message.orEmpty()
@@ -323,6 +369,11 @@ class DelamainOrchestrator(
                 appendLine()
                 appendLine("=== ROUTING RULES (apply automatically, no need to ask) ===")
                 rules.forEach { appendLine("- ${it.content}") }
+            }
+            runCatching { com.delamain.ops.DelamainApp.instance.habits.frequentNow() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
+                appendLine()
+                appendLine("=== APPS THE USER USES MOST AROUND NOW (use to pick which app they mean) ===")
+                appendLine(it.joinToString(", "))
             }
             appendLine()
             appendLine("=== WHAT YOU REMEMBER ABOUT THE USER ===")

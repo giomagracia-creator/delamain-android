@@ -32,6 +32,9 @@ class DelamainApp : Application() {
     lateinit var extras: com.delamain.ops.ai.DelExtras
         private set
 
+    lateinit var habits: com.delamain.ops.data.Habits
+        private set
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -43,6 +46,7 @@ class DelamainApp : Application() {
         database = DelamainDatabase(this)
         phoneBridge = PhoneBridge(this)
         connectors = com.delamain.ops.data.ConnectorStore(vault)
+        habits = com.delamain.ops.data.Habits(this, vault)
         routines = com.delamain.ops.data.Routines(this, vault)
         routines.rescheduleAll()
         runCatching { com.delamain.ops.bridge.BridgeKeeper.heal(this) }

@@ -56,6 +56,15 @@ object ScreenFeed {
         lastEventAt = now
         version++
 
+        // Habit memory: which apps you open and which buttons you tap (labels only).
+        runCatching {
+            val habits = com.delamain.ops.DelamainApp.instance.habits
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) habits.onAppOpened(pkg)
+            if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && now > delActingUntil) {
+                val label = (event.text?.joinToString(" ") ?: "").ifBlank { event.contentDescription?.toString().orEmpty() }
+                habits.onUserTap(pkg, label, com.delamain.ops.ui.DelamainViewModel.isMessagingApp(pkg) || event.isPassword)
+            }
+        }
         // You acting during a task: a tap, scroll or typing Del didn't cause.
         if (taskRunning && now > delActingUntil && !_userTookOver.value &&
             event.eventType in USER_EVENTS && pkg.isNotBlank() && !pkg.contains("systemui") && !pkg.contains("inputmethod") &&

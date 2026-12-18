@@ -42,6 +42,7 @@ class FastPilot(private val client: ClaudeClient, private val vault: SecureVault
         var lastScreen = ""
         var sameCount = 0
         var lastImage: ImageAttachment? = null
+        var skipLook = false
 
         for (step in 1..MAX_STEPS) {
             correction()?.let { return handBack("the user corrected you: \"${it.take(120)}\"", history, handler) }
@@ -93,11 +94,32 @@ class FastPilot(private val client: ClaudeClient, private val vault: SecureVault
                     delay((obj.s("ms").toLongOrNull() ?: 1200L).coerceIn(300L, 5_000L))
                     null
                 }
+                "plan" -> {
+                    // Several taps per think: run up to 4 steps back to back, checking each; stop at the first miss.
+                    val steps = (obj["steps"] as? JsonArray)?.mapNotNull { it as? JsonObject }?.take(4).orEmpty()
+                    var ran = 0
+                    for (st in steps) {
+                        val a = simpleAction(st) ?: break
+                        val out = handler.handle(a)
+                        val tag = "${st.s("action")}(${listOf(st.s("id"), st.s("direction"), st.s("name")).filter { it.isNotBlank() }.joinToString()})"
+                        if (out.output.startsWith("Held") || out.output.startsWith("Delete guard")) {
+                            history.add("$step.${ran + 1} $tag -> held"); return handBack("guard: ${out.output.lineSequence().first().take(200)}", history, handler)
+                        }
+                        history.add("$step.${ran + 1} $tag -> ${if (out.isError) "FAILED: " + out.output.lineSequence().first().take(80) else "ok"}")
+                        screen = if (out.output.contains("\n[")) out.output else screen
+                        ran++
+                        if (out.isError) break
+                    }
+                    if (ran > 0) onProgress("${ran} steps")
+                    if (ran == 0) history.add("$step. plan -> nothing ran")
+                    null.also { skipLook = true }
+                }
                 "done" -> return ToolResult("", "FAST LOOP DONE in $step steps: ${obj.s("summary")}\n\n${history.joinToString("\n")}", false, null)
                 "escalate" -> return handBack(reason.ifBlank { "stuck" }, history, handler)
                 else -> return handBack("unknown action \"$kind\"", history, handler)
             }
 
+            if (action == null && skipLook) { skipLook = false; continue }
             if (action == null) {
                 history.add("$step. wait -> ok")
                 screen = handler.handle(ProposedAction(type = ActionType.LOOK_AT_SCREEN, reason = "fast loop")).output
@@ -119,6 +141,16 @@ class FastPilot(private val client: ClaudeClient, private val vault: SecureVault
                     ?: handler.handle(ProposedAction(type = ActionType.LOOK_AT_SCREEN, reason = "fast loop")).output
         }
         return handBack("step limit reached", history, handler)
+    }
+
+    /** One plain step inside a plan (tap, tap_xy, swipe, key). */
+    private fun simpleAction(o: JsonObject): ProposedAction? = when (o.s("action")) {
+        "tap" -> ProposedAction(type = ActionType.UI_TAP_ELEMENT, target = o.s("id"), reason = o.s("reason"))
+        "tap_xy" -> ProposedAction(type = ActionType.UI_TAP_POINT, target = "${o.s("x")},${o.s("y")}", reason = o.s("reason"))
+        "swipe" -> ProposedAction(type = ActionType.UI_SCROLL,
+            target = when (o.s("direction")) { "up" -> "down"; "down" -> "up"; "left" -> "right"; "right" -> "left"; else -> "down" }, reason = o.s("reason"))
+        "key" -> ProposedAction(type = ActionType.UI_PRESS_BUTTON, target = o.s("name").ifBlank { "back" }, reason = o.s("reason"))
+        else -> null
     }
 
     /** Hands control back to the main brain with what happened and a fresh screenshot. */
@@ -163,6 +195,10 @@ Return ONLY a single valid JSON object matching one of these schemas:
 6. {"action": "wait", "ms": 1500, "reason": "Page is still loading"}
 7. {"action": "done", "summary": "Brief confirmation of what was completed"}
 8. {"action": "escalate", "reason": "Why you cannot proceed"}
+9. {"action": "plan", "steps": [<up to 4 of tap / tap_xy / swipe / key>], "reason": "Open Display then Font size"}
+   Use a plan when you can already see the next few steps (e.g. a menu item, then the item it reveals). Each step is
+   checked; the plan stops at the first one that doesn't work. Element ids may change after a step, so only plan
+   past a tap when you're confident of the next screen.
 </available_actions>
 
 <rules>
