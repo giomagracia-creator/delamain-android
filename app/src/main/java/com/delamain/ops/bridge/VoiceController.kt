@@ -36,6 +36,9 @@ class VoiceController(
         tts = TextToSpeech(context.applicationContext, this)
     }
 
+    /** Use Google's on-device speech recogniser (Brain → Voice → Listening engine). */
+    @Volatile var preferOnDevice = false
+
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             tts?.language = Locale.US
@@ -110,7 +113,10 @@ class VoiceController(
                 return
             }
             speechRecognizer?.destroy()
-            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
+            // Google's on-device recogniser (no network, fast) when chosen and available.
+            speechRecognizer = (if (preferOnDevice && android.os.Build.VERSION.SDK_INT >= 31 &&
+                    SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+                ) SpeechRecognizer.createOnDeviceSpeechRecognizer(context) else SpeechRecognizer.createSpeechRecognizer(context)).apply {
                 setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
                         if (!quietListening) onListeningStateChanged(true)
@@ -179,6 +185,7 @@ class VoiceController(
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                if (preferOnDevice) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             }
             listeningNow = true

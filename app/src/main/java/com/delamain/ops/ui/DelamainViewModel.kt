@@ -67,7 +67,8 @@ data class DelamainUiState(
     val speakerReady: Boolean = false,
     val voiceTaught: Boolean = false,
     val speakerProgress: Float? = null,
-    val voiceLesson: String? = null
+    val voiceLesson: String? = null,
+    val listenEngine: String = "del"
 )
 
 class DelamainViewModel(application: Application) : AndroidViewModel(application) {
@@ -168,7 +169,8 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         onBargeIn = { onMain { bargeIn() } },
         isDelSpeaking = { voiceController.speakingNow },
         isEcho = { isEcho(it) },
-        onIgnored = { onMain { _uiState.update { it.copy(partialTranscript = "") } } },
+        onIgnored = { onMain { notMyVoice() } },
+        isInstant = { isInstantCommand(it) },
         onLevel = { lvl ->
             if (_uiState.value.liveConversation && !voiceController.speakingNow) {
                 _uiState.update { it.copy(audioAmplitude = lvl) }
@@ -192,6 +194,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun onEarsFinal(heard: String) {
+        ignoredInARow = 0
         lastHeardAt = System.currentTimeMillis()
         _uiState.update { it.copy(partialTranscript = "", avatarState = restingAvatar(it)) }
         val text = heard.trim()
@@ -215,9 +218,27 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(emotion = com.delamain.ops.data.DelEmotion.CURIOUS, avatarState = DelamainAvatarState.LISTENING) }
     }
 
+    /** "del" = Del's own ears (talk over him, your-voice-only); "google" = Google's on-device recogniser. */
+    fun listenEngine(): String = vault.text("listen_engine").ifBlank { "del" }
+
+    fun setListenEngine(engine: String) {
+        vault.setText("listen_engine", engine)
+        voiceController.preferOnDevice = engine == "google"
+        viewModelScope.launch {
+            if (engine == "google" && ears.isRunning) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ears.stop() }
+                if (_uiState.value.liveConversation) voiceController.startListening()
+            } else if (engine == "del") {
+                voiceController.stopListening()
+                syncEars(_uiState.value.liveConversation, _uiState.value.isBusy && vault.wakeWordWhileWorking)
+            }
+        }
+        _uiState.update { it.copy(listenEngine = engine) }
+    }
+
     /** Ears run while you're in live chat, or during a task when "Hey Del" is on. */
     private suspend fun syncEars(live: Boolean, wake: Boolean) {
-        val want = live || wake
+        val want = (live || wake) && listenEngine() == "del"
         if (want && !ears.isRunning && ears.modelsReady()) {
             voiceController.stopListening()
             val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ears.start() }
@@ -342,8 +363,9 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     }
 
     init {
+        voiceController.preferOnDevice = listenEngine() == "google"
         _uiState.update {
-            it.copy(earsReady = ears.modelsReady(), accurateReady = ears.accurateReady(),
+            it.copy(earsReady = ears.modelsReady(), accurateReady = ears.accurateReady(), listenEngine = listenEngine(),
                 speakerReady = ears.speakerModelReady(), voiceTaught = ears.hasVoiceprint())
         }
         markIssuesFixedByUpdate()
@@ -470,7 +492,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         com.delamain.ops.bridge.OverlayBus.lastActivityAt.value = System.currentTimeMillis()
         _uiState.update { it.copy(liveConversation = true, statusBanner = null) }
         // With the speech models on the phone, the ears start from the state change above.
-        if (!ears.modelsReady()) voiceController.startListening()
+        if (!ears.modelsReady() || listenEngine() == "google") voiceController.startListening()
     }
 
     private fun endLiveConversation(note: String?) {
@@ -968,14 +990,43 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         return resumed
     }
 
-    /** Runs a plain phone command straight away. Returns false if it isn't one (then Claude handles it). */
-    private fun quickCommand(raw: String): Boolean {
-        // Speech often adds filler ("the open settings", "okay so go back"); strip it before matching.
+    /** Speech often adds filler ("the open settings", "okay so go back"); strip it before matching. */
+    private fun normalizeCommand(raw: String): String {
         var t = raw.trim().lowercase().trimEnd('.', '!', '?')
         repeat(3) {
             t = t.replace(Regex("^(hey del|del|delamain|please|okay|ok|so|now|then|the|and|um|uh|can you|could you)[,!.]?\\s+"), "").trim()
         }
-        t = t.replace(Regex("\\s+(please|now|for me)$"), "").trim()
+        return t.replace(Regex("\\s+(please|now|for me)$"), "").trim()
+    }
+
+    /** A complete fixed command the ears may fire before you pause (no "tap …": the label may still be coming). */
+    fun isInstantCommand(raw: String): Boolean {
+        if (_uiState.value.isBusy) return false
+        val t = normalizeCommand(raw)
+        return INSTANT.any { it.matches(t) } ||
+            Regex("^(?:open|launch|go to|start) ([\\p{L}\\d .&'+-]{2,30})$").find(t)?.groupValues?.get(1)?.let { bridge.exactAppPackage(it.trim()) != null } == true
+    }
+
+    private var ignoredInARow = 0
+
+    /** Speech that didn't sound like you was ignored: show it briefly, and offer to re-teach after a few. */
+    private fun notMyVoice() {
+        ignoredInARow++
+        _uiState.update {
+            it.copy(
+                partialTranscript = "🙉 Didn't sound like you — ignored",
+                statusBanner = if (ignoredInARow >= 3) "I ignored your last few commands as \"not your voice\". Re-teach your voice in Brain → Voice, or tap Forget there." else it.statusBanner
+            )
+        }
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(1800)
+            _uiState.update { if (it.partialTranscript.startsWith("🙉")) it.copy(partialTranscript = "") else it }
+        }
+    }
+
+    /** Runs a plain phone command straight away. Returns false if it isn't one (then Claude handles it). */
+    private fun quickCommand(raw: String): Boolean {
+        val t = normalizeCommand(raw)
         // "open settings" (after filler) → instant app open.
         Regex("^(?:open|launch|go to|start) ([\\p{L}\\d .&'+-]{2,30})$").find(t)?.groupValues?.get(1)?.let { name ->
             val pkg = bridge.exactAppPackage(name.trim())
@@ -1741,6 +1792,15 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             "4. GEMINIPROFILE: open Gemini and tap the profile picture. PASS if you either use the sheet normally or recognise it's blocked and back out within 2 tries.\n" +
             "5. FASTLOOP: use do_on_screen with goal \"Open the Settings app and open Display\". PASS if it reports done.\n" +
             "Go home at the end. Then reply ONLY with one line per check: RESULT <ID> PASS|FAIL|SKIP — short note."
+
+        /** Fixed commands that are complete as soon as they're said. */
+        private val INSTANT = listOf(
+            Regex("^(go |press )?back$"), Regex("^(go )?home( screen)?$"), Regex("^(recents|recent apps|switch apps)$"),
+            Regex("^(open |show )?(the )?notifications?( panel| shade)?$"), Regex("^(open )?quick settings$"),
+            Regex("^(take a )?screenshot$"), Regex("^swipe (up|down|left|right)$"),
+            Regex("^scroll (up|down)( a bit| a little| more)?$"),
+            Regex("^(?:scroll|swipe|go|jump)(?: all the way)? (?:to|down to|up to) (?:the )?(bottom|top|end|start)$")
+        )
 
         /** "Go", "continue", "your turn": hand the phone back to Del after a takeover. */
         private val RESUME_WORDS = Regex("^(ok(ay)?[, ]+)?(go|go ahead|continue|resume|carry on|your turn|back to you|keep going)\\b", RegexOption.IGNORE_CASE)

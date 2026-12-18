@@ -78,6 +78,8 @@ fun SettingsScreen(
     onDownloadSpeaker: () -> Unit = {},
     onTeachVoice: () -> Unit = {},
     onForgetVoice: () -> Unit = {},
+    listenEngine: String = "del",
+    onSetListenEngine: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -310,6 +312,23 @@ fun SettingsScreen(
                 ) {
                     Text("▶ Test Del's voice", color = DelamainCyan)
                 }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text("Listening engine", color = DelamainTextPrimary)
+                Row(modifier = Modifier.padding(top = 4.dp)) {
+                    listOf("del" to "Del's ears", "google" to "Google on-device").forEach { (key, label) ->
+                        val on = listenEngine == key
+                        OutlinedButton(
+                            onClick = { onSetListenEngine(key) },
+                            border = BorderStroke(1.dp, if (on) DelamainCyan else DelamainTextMuted),
+                            modifier = Modifier.padding(end = 8.dp)
+                        ) { Text((if (on) "✓ " else "") + label, color = if (on) DelamainCyan else DelamainTextMuted) }
+                    }
+                }
+                Text(
+                    if (listenEngine == "google") "Google's on-device recogniser: very accurate words. You can't talk over Del, and it can't tell your voice from others."
+                    else "Del's ears: talk over him any time, ignores his own voice, can learn your voice. Commands fire the moment you finish them.",
+                    color = DelamainTextMuted, style = MaterialTheme.typography.bodySmall
+                )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text("Conversation engine", color = DelamainTextPrimary)
                 Text(

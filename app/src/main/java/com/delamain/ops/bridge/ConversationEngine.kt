@@ -52,7 +52,9 @@ class ConversationEngine(
     /** Mic loudness 0..1 for the listening animation. */
     private val onLevel: (Float) -> Unit = {},
     /** Speech that wasn't you (a video, someone else) and was ignored. */
-    private val onIgnored: (String) -> Unit = {}
+    private val onIgnored: (String) -> Unit = {},
+    /** Is this a complete direct command ("go back", "scroll down")? Those fire without waiting for a pause. */
+    private val isInstant: (String) -> Boolean = { false }
 ) {
     private val modelDir = File(context.filesDir, "voice-models")
 
@@ -186,7 +188,7 @@ class ConversationEngine(
                 // Your turn ends after ~0.8 s of silence once you've said something.
                 endpointConfig = EndpointConfig(
                     rule1 = EndpointRule(false, 2.4f, 0.0f),
-                    rule2 = EndpointRule(true, 1.0f, 0.0f),
+                    rule2 = EndpointRule(true, 0.8f, 0.0f),
                     rule3 = EndpointRule(false, 0.0f, 20.0f)
                 ),
                 enableEndpoint = true
@@ -236,6 +238,7 @@ class ConversationEngine(
         var speechFrames = 0
         var bargedThisTurn = false
         var delWasTalking = false
+        var stableFrames = 0
         // Audio of the sentence in progress, for the accurate second pass (capped at 30 s).
         val utterance = ArrayList<FloatArray>()
         var utteranceLen = 0
@@ -282,7 +285,19 @@ class ConversationEngine(
                 val text = tidy(recognizer.getResult(stream).text)
                 if (text != lastText) {
                     lastText = text
+                    stableFrames = 0
                     if (text.isNotBlank()) onPartial(text)
+                } else stableFrames++
+
+                // A complete direct command that hasn't changed for ~0.3 s runs now, without waiting for the pause.
+                if (text.isNotBlank() && stableFrames == 10 && !isDelSpeaking() && enrolling == null && isInstant(text)) {
+                    val audio = if (utteranceLen > 0) joined(utterance, utteranceLen) else null
+                    if (voiceprint != null && audio != null && audio.size >= RATE / 2 && !isOwner(audio)) onIgnored(text)
+                    else onFinal(text)
+                    recognizer.reset(stream)
+                    utterance.clear(); utteranceLen = 0
+                    lastText = ""; bargedThisTurn = false; wasDelSpeaking = false
+                    continue
                 }
 
                 // How loud Del's own voice is when it leaks back into the mic (only measured while he talks).
@@ -310,7 +325,8 @@ class ConversationEngine(
                         enrolling != null && audio != null -> enrollWith(audio)
                         // Not your voice (a video, the TV, someone else): ignore it.
                         voiceprint != null && audio != null && audio.size >= RATE / 2 && !isOwner(audio) -> onIgnored(text)
-                        accurate != null && audio != null -> {
+                        // Short commands are already right from the live pass; the second pass would only add delay.
+                        accurate != null && audio != null && text.split(' ').size > 3 && !isInstant(text) -> {
                             val live = text
                             secondPass.execute { onFinal(accurateText(audio, live)) }
                         }
@@ -443,7 +459,7 @@ class ConversationEngine(
         /** WeSpeaker ResNet34 (English, Apache-2.0), published by sherpa-onnx. */
         private const val SPEAKER_BASE_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models"
         /** How close a voice must be to yours (cosine similarity). */
-        private const val OWNER_THRESHOLD = 0.45
+        private const val OWNER_THRESHOLD = 0.35
 
         private const val ACCURATE_BASE_URL =
             "https://github.com/giomagracia-creator/delamain-android/releases/download/voice-models-accurate-v1"
