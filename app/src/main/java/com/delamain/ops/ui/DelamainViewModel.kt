@@ -1063,6 +1063,8 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         val steps = turnSteps
         turnSteps = mutableListOf()
         if (steps == null || steps.none { it.type == "tap" } || reply.startsWith("⚠️") || reply.trimEnd().endsWith("?")) return
+        // Only navigation becomes a route: replaying a switch ("turn on dark mode") could flip it back off.
+        if (Regex("\\b(turn|switch|toggle|enable|disable|set|change|on|off|delete|remove|send|buy|pay)\\b", RegexOption.IGNORE_CASE).containsMatchIn(request)) return
         if (orchestrator.currentTurnIsAiTask || lastTouchUnverified) return
         val allowed = setOf("look_at_screen", "open_app", "tap_element", "tap_text", "scroll", "press_button", "wait", "do_on_screen", "wait_for_screen")
         val used = summary.lines().mapNotNull { Regex("^[✓✗↗↺] ([a-z_]+)").find(it)?.groupValues?.get(1) }
@@ -1431,6 +1433,31 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             add("EMOJI", "Animated emoji pops", emoji == Pop.values().size, "$emoji/${Pop.values().size} animations")
             add("EARS", "Conversation engine (on-device ears)", if (ears.modelsReady()) true else null,
                 if (ears.modelsReady()) (if (ears.accurateReady()) "ready + accurate speech" else "ready") else "not downloaded")
+
+            // Speed & memory.
+            val instantOk = isInstantCommand("okay go back") && isInstantCommand("scroll to the bottom") &&
+                !isInstantCommand("tap wallpapers and") && !isInstantCommand("send it to Ashley")
+            add("INSTANT", "Commands fire the moment you finish them", instantOk, "\"go back\" fires at once; half-said taps wait")
+            val routeOk = runCatching {
+                val key = "zz selftest route settings display"
+                app.habits.saveRoute(key, listOf(com.delamain.ops.data.Habits.Step("open", "com.android.settings"), com.delamain.ops.data.Habits.Step("tap", "Display")))
+                val found = app.habits.findRoute("zz selftest route display settings") != null
+                app.habits.removeRoute(key)
+                found && app.habits.findRoute(key) == null
+            }.getOrDefault(false)
+            add("ROUTES", "Saved routes (replay with no thinking)", routeOk, "${app.habits.routes().size} saved · matching works")
+            add("HABITS", "Step memory & frequent apps", true,
+                "${if (app.habits.recording) "recording" else "paused"} · ${app.habits.stepCount()} steps · usage access ${if (app.habits.hasUsageAccess()) "on" else "off"}")
+            if (svc == null || settingsPkg == null) add("POINT", "Point mode (shows, doesn't tap)", null, "screen control off")
+            else {
+                bridge.openApp(settingsPkg)
+                feed.awaitSettled(minMs = 400, maxMs = 2000)
+                val pointed = pointAt("Display")
+                add("POINT", "Point mode (shows, doesn't tap)", pointed, if (pointed) "pointed at Display" else "couldn't find Display")
+                kotlinx.coroutines.delay(800)
+                DelamainAccessibilityService.instance?.screen?.globalAction("home")
+            }
+            add("FASTEST", "Fastest mode", true, if (app.habits.fastest) "on" else "off (Brain → Speed & habits)")
 
             // Live checks run by Del on the phone.
             _uiState.update { it.copy(liveStep = "Self-test: live checks…") }
