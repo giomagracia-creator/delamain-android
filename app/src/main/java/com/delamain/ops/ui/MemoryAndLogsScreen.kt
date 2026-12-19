@@ -89,14 +89,19 @@ fun MemoryAndLogsScreen(
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
+            // Big, bold self-test button: Del checks every fix and ticks off the issue log.
+            Button(
+                onClick = onRunSelfTest,
+                colors = ButtonDefaults.buttonColors(containerColor = DelamainCyan, contentColor = androidx.compose.ui.graphics.Color(0xFF041018)),
+                shape = RoundedCornerShape(18.dp),
+                contentPadding = PaddingValues(vertical = 18.dp),
+                modifier = Modifier.fillMaxWidth().height(64.dp)
+            ) {
+                Text("🧪  TEST ALL FIXES", fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleMedium)
+            }
+            Spacer(modifier = Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text("Issue log (${issues.count { !it.content.startsWith("✅") && !it.content.startsWith("🚫") }} open)", color = DelamainTextPrimary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Text(
-                    "🧪 Test fixes",
-                    color = DelamainCyan,
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.clickable { onRunSelfTest() }.padding(horizontal = 8.dp, vertical = 4.dp)
-                )
                 if (issues.isNotEmpty() || lessons.isNotEmpty()) {
                     Text(
                         "Copy all",
