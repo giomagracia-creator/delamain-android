@@ -90,6 +90,18 @@ class PhoneBridge(private val context: Context) {
     /** Every contact whose name contains [nameQuery]: display name to first number. */
     fun matchContacts(nameQuery: String): List<Pair<String, String>> {
         if (!hasPermission(Manifest.permission.READ_CONTACTS) || nameQuery.isBlank()) return emptyList()
+        val direct = matchContactsLike(nameQuery)
+        if (direct.isNotEmpty()) return direct
+        // Looser: every word you said starts a word of the name ("K Wagner" → "Karen Wagner", "Mark W" → "Mark Wong").
+        val words = nameQuery.lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
+        val longest = words.maxByOrNull { it.length } ?: return emptyList()
+        return matchContactsLike(longest).filter { (name, _) ->
+            val parts = name.lowercase().split(Regex("[\\s.-]+"))
+            words.all { w -> parts.any { it.startsWith(w) } }
+        }
+    }
+
+    private fun matchContactsLike(nameQuery: String): List<Pair<String, String>> {
         return runCatching {
             context.contentResolver.query(
                 ContactsContract.CommonDataKinds.Phone.CONTENT_URI,

@@ -65,6 +65,14 @@ fun HabitsPanel() {
             context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }) { Text("Allow usage access", color = DelamainCyan) }
     }
+    var link by remember { androidx.compose.runtime.mutableStateOf(DelamainApp.instance.vault.text("ops_link").ifBlank { com.delamain.ops.ui.DelamainViewModel.DEFAULT_OPS_LINK }) }
+    androidx.compose.material3.OutlinedTextField(
+        value = link,
+        onValueChange = { link = it; DelamainApp.instance.vault.setText("ops_link", it.trim()) },
+        label = { Text("Delamain Ops chat link (\"open Delamain Ops\")") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+    )
     routes.take(12).forEach { r ->
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Text("🧭 \"${r.request.take(50)}\" · ${r.steps.size} steps · used ${r.uses}×", color = DelamainTextPrimary,

@@ -155,6 +155,8 @@ private val FIXED_NOTES = listOf(
     Triple("com.anthropic.claude", "Claude",
         "Open a chat by name: use the sidebar → Recents (e.g. Delamain Ops). Never pick it from the Code tab list — that opens the wrong session."),
     Triple("com.anthropic.claude", "Claude",
+        "Delamain Ops shortcut: open it directly with open_link to its saved claude.ai link (Brain → Speed & habits) instead of the app's home screen."),
+    Triple("com.anthropic.claude", "Claude",
         "Connectors screen: Settings → Connectors opens a blank black page. Don't go there; back out and use Del's Brain → Connectors instead."),
     Triple("com.google.android.apps.bard", "Gemini",
         "Profile sheet: the account/profile sheet blocks screen control (no elements, taps ignored). Back out; ask the user to switch accounts themselves.")

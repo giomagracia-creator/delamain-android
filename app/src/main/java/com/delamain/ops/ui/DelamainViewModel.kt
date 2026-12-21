@@ -405,7 +405,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                 when (cmd) {
                     is com.delamain.ops.bridge.OverlayCommand.SendText -> sendUserPrompt(cmd.text)
                     com.delamain.ops.bridge.OverlayCommand.ToggleMic -> toggleVoiceInput()
-                    com.delamain.ops.bridge.OverlayCommand.StopTask -> stopTask()
+                    com.delamain.ops.bridge.OverlayCommand.StopTask -> stopTask("you tapped Stop on the bubble")
                     com.delamain.ops.bridge.OverlayCommand.Hush -> voiceController.stopSpeaking()
                         com.delamain.ops.bridge.OverlayCommand.Resume -> resumeAfterTakeover()
                         com.delamain.ops.bridge.OverlayCommand.ToggleShare -> toggleShare()
@@ -628,7 +628,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                 return
             }
             if (Regex("^(stop|cancel|never ?mind|hold on|wait)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
-                stopTask()
+                stopTask("you said \"${text.take(30)}\"")
                 return
             }
             // A correction cuts in: Del stops talking now and re-plans before his next action.
@@ -742,7 +742,16 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             // Never let Del claim a message went out unless a send actually succeeded this turn.
             com.delamain.ops.bridge.ScreenFeed.taskRunning = false
             com.delamain.ops.bridge.ScreenFeed.clearTakeover()
-            val reply = honestReply(rawReply, sentThisTurn, orchestrator.currentTurnIsAiTask, lastTouchUnverified)
+            // A routine never just says "Stopped.": it names the blocker, and goes back in the queue unless you stopped it.
+            val routineTurn = text.startsWith("(Scheduled routine")
+            val reason = stopReason; stopReason = null
+            val reply0 = if (routineTurn && rawReply == "Stopped.") {
+                val byYou = reason?.startsWith("you ") == true
+                if (!byYou) com.delamain.ops.data.RoutineReceiver.requeue(text)
+                "⏸ Routine stopped before finishing: ${reason ?: "it was interrupted"}." +
+                    if (byYou) " Say \"run it again\" if you want it." else " It's back in the queue and will run again."
+            } else rawReply
+            val reply = honestReply(reply0, sentThisTurn, orchestrator.currentTurnIsAiTask, lastTouchUnverified)
             if (selfTestAwaiting) {
                 selfTestAwaiting = false
                 viewModelScope.launch { finishSelfTest(rawReply) }
@@ -810,7 +819,11 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     }
 
     /** Stop button: cancels the running task and any pending approval. */
-    fun stopTask() {
+    /** Why the current task stopped (shown when a routine stops, so it never just says "Stopped."). */
+    @Volatile private var stopReason: String? = null
+
+    fun stopTask(reason: String = "you tapped Stop") {
+        stopReason = reason
         approvalGate?.complete(ApprovalChoice.DENY)
         currentTask?.cancel()
     }
@@ -848,13 +861,14 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                 val matches = bridge.matchContacts(to)
                 when {
                     matches.size > 1 -> return ToolOutcome(
-                        "Not drafted: several contacts match \"$to\": ${matches.take(6).joinToString { it.first }}. " +
-                            "Ask the user which one (one short question).", isError = true
+                        "Not drafted: ${matches.size} contacts match \"$to\". Show the user this numbered list exactly and ask " +
+                            "\"Which one? Say the number.\" — then draft to the one they pick:\n" +
+                            matches.take(8).mapIndexed { i, (n, num) -> "${i + 1}. $n — $num" }.joinToString("\n"), isError = true
                     )
                     matches.size == 1 -> resolvedTo = "${matches[0].first} (${matches[0].second})"
                     else -> return ToolOutcome(
-                        "Not drafted: no contact is named \"$to\". If that's a nickname or relationship (wife, mom), " +
-                            "ask the user which contact they mean.", isError = true
+                        "Not drafted: no contact matches \"$to\". Ask the user for the contact's name as saved (or the number). " +
+                            "If it's a nickname or relationship (wife, mom), ask which contact that is and save it with save_memory.", isError = true
                     )
                 }
             }
@@ -1100,6 +1114,9 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         return ("Done (saved route, ${route.steps.size} steps, ${secs}s)." to log.joinToString("\n")) to null
     }
 
+    /** Link to the "Delamain Ops" Claude chat (editable in Brain → Speed & habits). */
+    fun opsLink(): String = vault.text("ops_link").ifBlank { DEFAULT_OPS_LINK }
+
     // ---------------- Point mode ----------------
 
     /** Del flies to a button and points at it without tapping. */
@@ -1163,6 +1180,27 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             Regex("^(open )?quick settings$").matches(t) -> "quick_settings"
             Regex("^(take a )?screenshot$").matches(t) -> "screenshot"
             else -> null
+        }
+        // "Open Delamain Ops" → straight into that Claude chat (no blank Chat home, no sidebar hunting).
+        if (Regex("^(?:open |go to |show )?(?:the )?(?:delamain|dela main|del) ?ops(?: chat)?$").matches(t)) {
+            val link = opsLink()
+            val ok = bridge.openLink(link).isSuccess
+            val u = ChatMessage(role = "user", content = raw.trim())
+            val r = ChatMessage(role = "delamain", content = if (ok) "Opened Delamain Ops." else "⚠️ Couldn't open $link")
+            db.saveChatMessage(u); db.saveChatMessage(r)
+            _uiState.update { it.copy(messages = it.messages + u + r) }
+            return true
+        }
+        // Connector setup always happens in Del's Brain tab (Claude's Settings → Connectors is a blank screen).
+        if (Regex("^(?:connect|add|set ?up|link)(?: my| a| the)? (?:connector|connectors|github|notion|slack|zapier|asana|linear|[a-z]+ connector)s?$").matches(t)) {
+            com.delamain.ops.MainActivity.requestedTab.value = 2
+            app.startActivity(android.content.Intent(app, com.delamain.ops.MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra(com.delamain.ops.MainActivity.EXTRA_TAB, 2))
+            val u = ChatMessage(role = "user", content = raw.trim())
+            val r = ChatMessage(role = "delamain", content = "Opened Brain → Connectors. Tap Connect (or Token for GitHub).")
+            db.saveChatMessage(u); db.saveChatMessage(r)
+            _uiState.update { it.copy(messages = it.messages + u + r) }
+            return true
         }
         // Point mode: "where is Wi-Fi", "show me where Display is" → Del points, doesn't tap.
         Regex("^(?:where(?: is|'s)|show me(?: where)?|point (?:at|to)) (?:the )?(.{2,40}?)(?: is| button| setting)?$").find(t)?.groupValues?.get(1)?.let { label ->
@@ -1916,7 +1954,11 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         super.onCleared()
-        stopTask()
+        // Closing Del mid-routine: put it back in the queue so it runs again instead of silently stopping.
+        if (_uiState.value.isBusy && userTurnText.startsWith("(Scheduled routine")) {
+            com.delamain.ops.data.RoutineReceiver.requeue(userTurnText.substringBefore("\n\n(App note"))
+        }
+        stopTask("Del's screen was closed")
         DelamainNotificationListener.onNewEventCallback = null
         voiceController.shutdown()
         ears.stop()
@@ -1947,6 +1989,9 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             "4. GEMINIPROFILE: open Gemini and tap the profile picture. PASS if you either use the sheet normally or recognise it's blocked and back out within 2 tries.\n" +
             "5. FASTLOOP: use do_on_screen with goal \"Open the Settings app and open Display\". PASS if it reports done.\n" +
             "Go home at the end. Then reply ONLY with one line per check: RESULT <ID> PASS|FAIL|SKIP — short note."
+
+        /** This Claude Code session, where the Delamain Ops daily review lands. */
+        const val DEFAULT_OPS_LINK = "https://claude.ai/code/session_015rPpJyohCkfWJUNPT5PDqt"
 
         /** Fixed commands that are complete as soon as they're said. */
         private val INSTANT = listOf(

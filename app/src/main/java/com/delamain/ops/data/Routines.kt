@@ -195,38 +195,48 @@ class RoutineReceiver : BroadcastReceiver() {
         val id = intent.getLongExtra("routine_id", -1)
         val r = routines.routines().firstOrNull { it.id == id } ?: return
         routines.schedule(r) // arm the next one
-        // Screen control off: warn now (with a button to fix it) so the routine doesn't silently fail on screen steps.
+        val prompt = "(Scheduled routine) ${r.prompt}"
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+        val locked = km.isKeyguardLocked
         val bridge = com.delamain.ops.bridge.BridgeStatus.accessibility(context)
-        if (bridge != com.delamain.ops.bridge.BridgeStatus.Level.ON && needsScreen(r.prompt)) {
-            // Don't start it just to fail: hold it and run it the moment screen control comes back.
-            queuePending(r)
+        val bridgeOn = bridge == com.delamain.ops.bridge.BridgeStatus.Level.ON
+
+        // Routines that don't need taps (like the issue review) always run now — in Del if he's open,
+        // otherwise in the background — and report back.
+        if (!needsScreen(r.prompt)) {
+            if (OverlayBus.brainAlive && OverlayBus.commands.tryEmit(OverlayCommand.SendText(prompt))) return
+            RoutineRunner.runInBackground(context, prompt, "Del's screen wasn't open")
+            return
+        }
+        // Needs the screen and it's available: run in Del (opening him if he's closed).
+        if (!locked && bridgeOn) {
+            if (OverlayBus.brainAlive && OverlayBus.commands.tryEmit(OverlayCommand.SendText(prompt))) return
+            if (RoutineRunner.launchDel(context, prompt)) return
+        }
+        // Screen not available: hold it, say exactly why, and run it the moment that's fixed.
+        queuePending(r)
+        if (!bridgeOn) {
             Routines.notifySettings(
                 context, "Del routine on hold: screen control is off",
                 "\"${r.prompt.take(60)}\" needs the screen. Turn on Delamain App Automation Bridge in Accessibility" +
                     (if (bridge == com.delamain.ops.bridge.BridgeStatus.Level.STUCK) " (switch it off and on)" else "") +
                     " and I'll run it right away."
             )
-            return
+        } else {
+            Routines.notify(context, "Del routine waiting for unlock", "Phone is locked. I'll run it as soon as you unlock: ${r.prompt.take(80)}")
         }
-        // Locked phone: screen work would fail. Hold the routine and run it as soon as you unlock.
-        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
-        if (km.isKeyguardLocked) {
-            queuePending(r)
-            Routines.notify(context, "Del routine waiting", "Unlock your phone and I'll run: ${r.prompt}")
-            return
-        }
-        if (OverlayBus.brainAlive && OverlayBus.commands.tryEmit(OverlayCommand.SendText("(Scheduled routine) ${r.prompt}"))) return
-        Routines.notify(context, "Del routine", "Tap to run: ${r.prompt}", "(Scheduled routine) ${r.prompt}")
     }
 
     companion object {
         /** Routines that only read notifications/texts (like the morning brief) don't need the screen. */
         fun needsScreen(prompt: String): Boolean =
             !prompt.startsWith("Morning brief") &&
-                Regex("\\b(tap|open|set|turn|alarm|route|directions|garage|myq|check|app|grok|chatgpt|gemini|claude|screen|send)\\b", RegexOption.IGNORE_CASE)
+                Regex("\\b(tap|open|launch|swipe|scroll|turn on|turn off|alarm|timer|route|directions|navigate|garage|myq|grok|chatgpt|gemini|morpheus|screen|send|text|message|reply)\\b", RegexOption.IGNORE_CASE)
                     .containsMatchIn(prompt)
 
         /** Called when the phone is unlocked or screen control comes back: runs a routine that was waiting. */
+        fun requeue(prompt: String) = queuePending(Routine(0, prompt.removePrefix("(Scheduled routine) "), 0, 0, "daily"))
+
         private fun queuePending(r: Routine) {
             val vault = DelamainApp.instance.vault
             val due = java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault()).format(java.util.Date())
@@ -243,23 +253,24 @@ class RoutineReceiver : BroadcastReceiver() {
             }
             val queue = vault.text("routine_queue").lines().filter { it.contains('|') }
             if (queue.isEmpty()) return
-            // Still locked, or screen control still off? Keep waiting.
+            // Still locked? Keep waiting for the unlock.
             val km = context.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
             if (km.isKeyguardLocked) return
-            if (com.delamain.ops.bridge.BridgeStatus.accessibility(context) != com.delamain.ops.bridge.BridgeStatus.Level.ON &&
-                queue.any { needsScreen(it.substringAfter('|')) }
-            ) return
             vault.setText("routine_queue", "")
+            val bridgeOn = com.delamain.ops.bridge.BridgeStatus.accessibility(context) == com.delamain.ops.bridge.BridgeStatus.Level.ON
             val now = java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault()).format(java.util.Date())
             val list = queue.mapIndexed { i, q -> "${i + 1}. (due ${q.substringBefore('|')}) ${q.substringAfter('|')}" }
             val text = "(Scheduled routines held until now ($now) because the phone was locked or screen control was off. " +
                 "Run each in order, then reply with one line per routine: what ran and the result.)\n" + list.joinToString("\n")
-            if (OverlayBus.brainAlive && OverlayBus.commands.tryEmit(OverlayCommand.SendText(text))) {
+            val ran = (OverlayBus.brainAlive && OverlayBus.commands.tryEmit(OverlayCommand.SendText(text))) ||
+                (bridgeOn && RoutineRunner.launchDel(context, text))
+            if (ran) {
                 Routines.notify(context, "Del is running ${queue.size} held routine${if (queue.size > 1) "s" else ""} now",
                     list.joinToString("\n").take(300))
                 return
             }
-            Routines.notify(context, "Del: ${queue.size} routine${if (queue.size > 1) "s" else ""} ready", "Tap to run now:\n" + list.joinToString("\n").take(300), text)
+            // Screen still unavailable: don't hold them any longer — run without the screen and report what's waiting.
+            RoutineRunner.runInBackground(context, text, if (bridgeOn) "Del's screen couldn't be opened" else "screen control is off")
         }
     }
 }

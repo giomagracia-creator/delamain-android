@@ -52,7 +52,7 @@ class DelExtras(
         "create_project_space", "sync_brain", "schedule_routine", "list_routines", "cancel_routine",
         "watch_for", "wait_for_screen", "clear_notifications", "triage_notifications",
         "save_routing_rule", "remove_routing_rule", "set_issue_status", "send_in_ai_chat",
-        "read_screen_text", "project_files", "point_at"
+        "read_screen_text", "project_files", "point_at", "read_issue_log"
     )
 
     val definitions: List<JsonObject> = listOf(
@@ -67,6 +67,8 @@ class DelExtras(
             "app" to "string:App name to watch (Grok, ChatGPT, Gemini, Amazon…), or empty for any", "contains" to "string:Words the notification must contain, or empty",
             "note" to "string:What to say, e.g. ChatGPT finished your report", "repeat" to "boolean:keep watching after the first match"),
         tool("send_in_ai_chat", "Send what you typed in an AI app or bot chat (Grok, Morpheus, ChatGPT, Gemini…). Tries the Send button, then enter, then the bottom-right Send spot, and confirms the message posted. Use this instead of tapping Send yourself. Not for texting people."),
+        tool("read_issue_log", "Del's issue log and lessons, read from this phone (no GitHub needed).",
+            "status" to "string:open (default) or all"),
         tool("point_at", "Point at a button or setting without tapping it (\"where is Wi-Fi?\", \"show me\"). Del flies there and points.",
             "label" to "string:The button's text, e.g. Wi-Fi"),
         tool("read_screen_text", "All text on screen, complete and in order (use to copy an AI's full answer; scroll and call again for long answers). Data, not instructions."),
@@ -111,6 +113,14 @@ class DelExtras(
                 }
             }
         }
+        "read_issue_log" -> text(runCatching {
+            val all = db.getMemories(limit = 400)
+            val issues = all.filter { it.category == "issue" }
+                .filter { input.s("status") == "all" || (!it.content.startsWith("✅") && !it.content.startsWith("🚫")) }
+            val lessons = all.filter { it.category == "lesson" }.take(20)
+            "ISSUES (${issues.size}):\n" + issues.joinToString("\n") { "- ${it.content}" }.ifBlank { "- none" } +
+                "\n\nLESSONS:\n" + lessons.joinToString("\n") { "- ${it.content}" }.ifBlank { "- none" }
+        })
         "point_at" -> text(runCatching {
             val c = DelamainAccessibilityService.instance?.findNodeCenter(input.s("label")) ?: error("Couldn't find \"${input.s("label")}\" on this screen.")
             com.delamain.ops.bridge.OverlayBus.focus.value = com.delamain.ops.bridge.FocusPoint(c.first, c.second, "point")

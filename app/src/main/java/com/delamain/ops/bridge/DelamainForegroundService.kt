@@ -28,17 +28,23 @@ class DelamainForegroundService : Service() {
                             "Turn on Delamain App Automation Bridge in Accessibility (Del → Brain shows the steps)."
                         )
                     }
-                } else {
-                    warned = false
-                    com.delamain.ops.data.RoutineReceiver.runPendingAfterUnlock(this@DelamainForegroundService)
-                }
+                } else warned = false
+                // Held routines run as soon as the phone is unlocked, whether or not screen control is on.
+                com.delamain.ops.data.RoutineReceiver.runPendingAfterUnlock(this@DelamainForegroundService)
             }
             keeper.postDelayed(this, 60_000)
         }
     }
     private var warned = false
 
+    private val unlock = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: android.content.Context, i: android.content.Intent) {
+            com.delamain.ops.data.RoutineReceiver.runPendingAfterUnlock(c)
+        }
+    }
+
     override fun onDestroy() {
+        runCatching { unregisterReceiver(unlock) }
         keeper.removeCallbacks(keepAlive)
         super.onDestroy()
     }
@@ -46,6 +52,8 @@ class DelamainForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         keeper.postDelayed(keepAlive, 5_000)
+        // Unlock → run held routines right away (works even when screen control is off).
+        runCatching { registerReceiver(unlock, android.content.IntentFilter(android.content.Intent.ACTION_USER_PRESENT)) }
         ensureChannel()
     }
 
