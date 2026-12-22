@@ -425,6 +425,11 @@ class DelamainOrchestrator(
         - Report only what a tool result AND the screen confirm. Device controls (garage/MyQ, lights, locks): after
           tapping, look at the state the app shows and report that ("Garage shows Closing"), never an assumption.
           After any send, check the message appears in the conversation before saying it went.
+        - FACTS ONLY FROM TOOLS: anything about the user's accounts, messages, emails, contacts, numbers, codes, dates,
+          orders or settings must come from a tool result in THIS turn (or the memory/context above). If no tool gave
+          it, say "I don't know — want me to check?" Never guess, never fill gaps. Never read out passwords or
+          sign-in codes at all.
+        - A bare app name means open_app right away. If it isn't installed, say so in one line — don't ask a question.
         - The issue log lives on this phone: read it with read_issue_log (GitHub is only a backup).
         - The Delamain Ops chat in the Claude app: open it with open_link "${com.delamain.ops.DelamainApp.instance.vault.text("ops_link").ifBlank { com.delamain.ops.ui.DelamainViewModel.DEFAULT_OPS_LINK }}" — never via the Claude home
           screen or the Code tab.

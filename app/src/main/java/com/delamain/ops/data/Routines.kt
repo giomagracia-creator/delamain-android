@@ -229,10 +229,13 @@ class RoutineReceiver : BroadcastReceiver() {
 
     companion object {
         /** Routines that only read notifications/texts (like the morning brief) don't need the screen. */
-        fun needsScreen(prompt: String): Boolean =
-            !prompt.startsWith("Morning brief") &&
-                Regex("\\b(tap|open|launch|swipe|scroll|turn on|turn off|alarm|timer|route|directions|navigate|garage|myq|grok|chatgpt|gemini|morpheus|screen|send|text|message|reply)\\b", RegexOption.IGNORE_CASE)
-                    .containsMatchIn(prompt)
+        fun needsScreen(prompt: String): Boolean {
+            if (prompt.startsWith("Morning brief")) return false
+            val uiWork = Regex("\\b(tap|open|launch|swipe|scroll|turn on|turn off|set an? alarm|timer|route|directions|navigate|garage|myq|grok|chatgpt|gemini|morpheus|on screen)\\b", RegexOption.IGNORE_CASE)
+            // Reading and reporting (issue review, summaries, triage) never needs the screen.
+            val reportOnly = Regex("\\b(review|summar|report|brief|issue log|issues|triage|list|remind me|tell me)\\w*", RegexOption.IGNORE_CASE)
+            return uiWork.containsMatchIn(prompt) && !(reportOnly.containsMatchIn(prompt) && !Regex("\\b(tap|swipe|scroll|garage|myq)\\b", RegexOption.IGNORE_CASE).containsMatchIn(prompt))
+        }
 
         /** Called when the phone is unlocked or screen control comes back: runs a routine that was waiting. */
         fun requeue(prompt: String) = queuePending(Routine(0, prompt.removePrefix("(Scheduled routine) "), 0, 0, "daily"))

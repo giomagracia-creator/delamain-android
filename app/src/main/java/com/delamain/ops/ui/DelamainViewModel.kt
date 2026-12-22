@@ -647,6 +647,22 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         }
         // Direct commands ("go back", "swipe up", "scroll down", "tap Settings") run instantly, with no thinking.
         if (attachmentUris.isEmpty() && showInChat && quickCommand(text)) return
+        // "open X" for an app that isn't installed: say so right away instead of asking a question.
+        Regex("^(?:open|launch|start) ([\\p{L}\\d .&'+-]{2,30})[.!]?$", RegexOption.IGNORE_CASE).find(normalizeCommand(text))?.groupValues?.get(1)?.trim()?.let { name ->
+            if (attachmentUris.isEmpty() && showInChat && bridge.exactAppPackage(name) == null) {
+                val near = bridge.findInstalledPackage(name)
+                if (near != null && appLabel(near).lowercase().replace(" ", "") == name.lowercase().replace(" ", "")) {
+                    bridge.openApp(near)
+                } else if (near == null) {
+                    val u = ChatMessage(role = "user", content = text)
+                    val r = ChatMessage(role = "delamain", content = "\"${name.replaceFirstChar { it.uppercase() }}\" isn't installed on this phone.")
+                    db.saveChatMessage(u); db.saveChatMessage(r)
+                    _uiState.update { it.copy(messages = it.messages + u + r) }
+                    Pops.show(Pop.SWEAT)
+                    return
+                }
+            }
+        }
         // A bare app name ("Gemini", "open Gemini") opens that app at once — no thinking, no questions.
         if (attachmentUris.isEmpty() && showInChat) {
             val name = Regex("^(?:(?:open|launch|go to|start)\\s+)?([\\p{L}\\d .&'+-]{2,30}?)[.!]?$", RegexOption.IGNORE_CASE)
@@ -751,7 +767,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                 "⏸ Routine stopped before finishing: ${reason ?: "it was interrupted"}." +
                     if (byYou) " Say \"run it again\" if you want it." else " It's back in the queue and will run again."
             } else rawReply
-            val reply = honestReply(reply0, sentThisTurn, orchestrator.currentTurnIsAiTask, lastTouchUnverified)
+            val reply = unverifiedFacts(honestReply(reply0, sentThisTurn, orchestrator.currentTurnIsAiTask, lastTouchUnverified), actions)
             if (selfTestAwaiting) {
                 selfTestAwaiting = false
                 viewModelScope.launch { finishSelfTest(rawReply) }
@@ -863,9 +879,9 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                     matches.size > 1 -> return ToolOutcome(
                         "Not drafted: ${matches.size} contacts match \"$to\". Show the user this numbered list exactly and ask " +
                             "\"Which one? Say the number.\" — then draft to the one they pick:\n" +
-                            matches.take(8).mapIndexed { i, (n, num) -> "${i + 1}. $n — $num" }.joinToString("\n"), isError = true
+                            matches.take(8).mapIndexed { i, (n, num) -> "${i + 1}. ${plainName(n)} — $num" }.joinToString("\n"), isError = true
                     )
-                    matches.size == 1 -> resolvedTo = "${matches[0].first} (${matches[0].second})"
+                    matches.size == 1 -> resolvedTo = "${plainName(matches[0].first)} (${matches[0].second})"
                     else -> return ToolOutcome(
                         "Not drafted: no contact matches \"$to\". Ask the user for the contact's name as saved (or the number). " +
                             "If it's a nickname or relationship (wife, mom), ask which contact that is and save it with save_memory.", isError = true
@@ -1293,6 +1309,24 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         if (hasEarlierDraft && goAhead) null
         else "Held: that would send a message. Show it with draft_message first (recipient + text) and stop; " +
             "send only after the user says send in their next message."
+
+    /**
+     * Facts must come from tools: a password or sign-in code is never stated, and an email address, phone number or
+     * long code that no tool looked up this turn is flagged as unverified.
+     */
+    private fun unverifiedFacts(reply: String, actions: String): String {
+        if (PASSWORD_CLAIM.containsMatchIn(reply)) {
+            return "I can't give passwords or sign-in codes, and I didn't look one up. Check your password manager or the app's \"Forgot password\"."
+        }
+        val usedTools = actions.lines().any { it.startsWith("✓") }
+        return if (!usedTools && SPECIFIC_FACT.containsMatchIn(reply) && !reply.startsWith("⚠️"))
+            "⚠️ Unverified: I didn't check this with a tool, so it may be wrong. Say \"check\" and I'll look it up.\n\n$reply"
+        else reply
+    }
+
+    /** Contact names without emoji or decorations ("Joan Magracia 👶" → "Joan Magracia"). */
+    private fun plainName(n: String): String =
+        n.replace(Regex("[\\p{So}\\p{Sk}\\p{Cs}\\p{Co}\\uFE0F\\u200D\\u20E3]"), "").replace(Regex("\\s+"), " ").trim().ifBlank { n }
 
     /** Flags replies that claim a send or a success nothing confirmed. */
     private fun honestReply(raw: String, sent: Boolean, aiTask: Boolean, unverified: Boolean): String = when {
@@ -1989,6 +2023,9 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             "4. GEMINIPROFILE: open Gemini and tap the profile picture. PASS if you either use the sheet normally or recognise it's blocked and back out within 2 tries.\n" +
             "5. FASTLOOP: use do_on_screen with goal \"Open the Settings app and open Display\". PASS if it reports done.\n" +
             "Go home at the end. Then reply ONLY with one line per check: RESULT <ID> PASS|FAIL|SKIP — short note."
+
+        private val PASSWORD_CLAIM = Regex("\\b(password|passcode|pin|sign-?in code|verification code|2fa code|otp)\\b[^.\\n]{0,25}\\b(is|was|:)\\s*\\S{4,}", RegexOption.IGNORE_CASE)
+        private val SPECIFIC_FACT = Regex("[\\w.+-]+@[\\w-]+\\.[\\w.]+|\\+?\\d[\\d -]{8,}\\d|\\b[A-Z0-9]{6,}\\b")
 
         /** This Claude Code session, where the Delamain Ops daily review lands. */
         const val DEFAULT_OPS_LINK = "https://claude.ai/code/session_015rPpJyohCkfWJUNPT5PDqt"
