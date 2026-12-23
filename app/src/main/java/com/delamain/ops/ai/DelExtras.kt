@@ -353,8 +353,21 @@ class DelExtras(
         var last = ""
         var stableSince = System.currentTimeMillis()
         delay(800)
+        var emptySince = 0L
         while (System.currentTimeMillis() < deadline) {
             val now = screen.observe(includeScreenshot = false).description
+            // A screen with nothing on it for 8 s (black system screen, app hung): stop waiting and say so.
+            val empty = now.lines().none { it.startsWith("[") }
+            if (empty) { if (emptySince == 0L) emptySince = System.currentTimeMillis() } else emptySince = 0L
+            if (emptySince > 0 && System.currentTimeMillis() - emptySince >= 8_000) {
+                val obs = screen.observe()
+                return ToolResult(
+                    "",
+                    "BLANK SCREEN for 8 s while waiting (the app went black). Press back once and look again. If it's still blank, " +
+                        "stop and tell the user in one line: \"The screen went black while I was waiting — open the app and I'll pick it up from there.\"\n\n" + obs.description,
+                    true, obs.image
+                )
+            }
             if (now != last) { last = now; stableSince = System.currentTimeMillis() }
             else if (System.currentTimeMillis() - stableSince >= 2_000) break
             delay(700)

@@ -43,7 +43,10 @@ fun RoutinesPanel() {
     }
     routines.forEach { r ->
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text("⏰ " + Routines.describe(r), color = DelamainTextPrimary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+            androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
+                Text("⏰ " + Routines.describe(r), color = DelamainTextPrimary, style = MaterialTheme.typography.bodySmall)
+                Routines.status(r.prompt).takeIf { it.isNotBlank() }?.let { Text(it, color = DelamainTextMuted, style = MaterialTheme.typography.labelSmall) }
+            }
             TextButton(onClick = { store.removeRoutine(r.id); version++ }) { Text("✕", color = DelamainAmber) }
         }
     }

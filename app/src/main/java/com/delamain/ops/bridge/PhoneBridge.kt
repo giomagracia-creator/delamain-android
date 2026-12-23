@@ -243,7 +243,9 @@ class PhoneBridge(private val context: Context) {
         }
         val intent = Intent(Intent.ACTION_VIEW, parsed).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         // Map links go straight to Google Maps so no "Open with Maps / Uber" chooser appears.
-        if (scheme == "geo" || scheme == "google.navigation") {
+        val isMapsWeb = (scheme == "https" || scheme == "http") &&
+            (parsed.host.orEmpty().endsWith("google.com") && parsed.path.orEmpty().startsWith("/maps") || parsed.host == "maps.google.com")
+        if (scheme == "geo" || scheme == "google.navigation" || isMapsWeb) {
             val maps = "com.google.android.apps.maps"
             if (context.packageManager.getLaunchIntentForPackage(maps) != null) intent.setPackage(maps)
         }

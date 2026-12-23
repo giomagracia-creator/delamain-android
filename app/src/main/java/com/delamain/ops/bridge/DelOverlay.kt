@@ -86,6 +86,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -183,6 +185,15 @@ class DelOverlay(private val service: AccessibilityService) {
         }
         scope.launch { OverlayBus.focus.collect { f -> if (bodyView != null) onFocus(f) } }
         scope.launch { OverlayBus.tapFx.collect { p -> showRipple(p) } }
+        // While Del works, keep the screen awake so it can't time out to black mid-task (e.g. waiting for an AI's answer).
+        scope.launch {
+            OverlayBus.state.map { it.isBusy }.distinctUntilChanged().collect { busy ->
+                val v = bodyView ?: return@collect
+                bodyParams.flags = if (busy) bodyParams.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                    else bodyParams.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON.inv()
+                runCatching { wm.updateViewLayout(v, bodyParams) }
+            }
+        }
         scope.launch { OverlayBus.keyboardTop.collect { top -> onKeyboard(top) } }
     }
 

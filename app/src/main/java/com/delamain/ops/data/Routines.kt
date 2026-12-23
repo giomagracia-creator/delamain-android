@@ -118,6 +118,15 @@ class Routines(private val context: Context, private val vault: SecureVault) {
             else -> days.split(",").mapNotNull { n -> DAY_NAMES.indexOf(n).takeIf { it >= 0 }?.plus(1) }.toSet()
         }
 
+        private fun statusKey(prompt: String) = "routine_status:" + prompt.removePrefix("(Scheduled routine) ").trim().hashCode()
+        private fun clock() = java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault()).format(java.util.Date())
+
+        /** Visible per-routine status ("✅ ran 8:01 PM", "⏸ waiting: phone locked since 8:00 PM"…). */
+        fun setStatus(prompt: String, status: String) =
+            DelamainApp.instance.vault.setText(statusKey(prompt), "$status · ${clock()}")
+
+        fun status(prompt: String): String = DelamainApp.instance.vault.text(statusKey(prompt))
+
         fun describe(r: Routine) = "%02d:%02d %s — %s".format(r.hour, r.minute, r.days, r.prompt)
 
         private fun appAliases(app: String): List<String> {
@@ -204,17 +213,19 @@ class RoutineReceiver : BroadcastReceiver() {
         // Routines that don't need taps (like the issue review) always run now — in Del if he's open,
         // otherwise in the background — and report back.
         if (!needsScreen(r.prompt)) {
-            if (OverlayBus.brainAlive && OverlayBus.commands.tryEmit(OverlayCommand.SendText(prompt))) return
+            if (OverlayBus.brainAlive && OverlayBus.commands.tryEmit(OverlayCommand.SendText(prompt))) { Routines.setStatus(r.prompt, "▶ running in Del"); return }
+            Routines.setStatus(r.prompt, "▶ running in the background")
             RoutineRunner.runInBackground(context, prompt, "Del's screen wasn't open")
             return
         }
         // Needs the screen and it's available: run in Del (opening him if he's closed).
         if (!locked && bridgeOn) {
-            if (OverlayBus.brainAlive && OverlayBus.commands.tryEmit(OverlayCommand.SendText(prompt))) return
-            if (RoutineRunner.launchDel(context, prompt)) return
+            if (OverlayBus.brainAlive && OverlayBus.commands.tryEmit(OverlayCommand.SendText(prompt))) { Routines.setStatus(r.prompt, "▶ running in Del"); return }
+            if (RoutineRunner.launchDel(context, prompt)) { Routines.setStatus(r.prompt, "▶ opened Del to run it"); return }
         }
         // Screen not available: hold it, say exactly why, and run it the moment that's fixed.
         queuePending(r)
+        Routines.setStatus(r.prompt, if (!bridgeOn) "⏸ waiting: screen control is off" else "⏸ waiting: phone locked")
         if (!bridgeOn) {
             Routines.notifySettings(
                 context, "Del routine on hold: screen control is off",
@@ -267,6 +278,7 @@ class RoutineReceiver : BroadcastReceiver() {
                 "Run each in order, then reply with one line per routine: what ran and the result.)\n" + list.joinToString("\n")
             val ran = (OverlayBus.brainAlive && OverlayBus.commands.tryEmit(OverlayCommand.SendText(text))) ||
                 (bridgeOn && RoutineRunner.launchDel(context, text))
+            queue.forEach { q -> Routines.setStatus(q.substringAfter('|'), if (ran) "▶ running now (was held)" else "▶ running in the background (screen unavailable)") }
             if (ran) {
                 Routines.notify(context, "Del is running ${queue.size} held routine${if (queue.size > 1) "s" else ""} now",
                     list.joinToString("\n").take(300))

@@ -429,6 +429,10 @@ class DelamainOrchestrator(
           orders or settings must come from a tool result in THIS turn (or the memory/context above). If no tool gave
           it, say "I don't know — want me to check?" Never guess, never fill gaps. Never read out passwords or
           sign-in codes at all.
+        - Directions/routes: open_link "https://www.google.com/maps/dir/?api=1&destination=<place, url-encoded>&travelmode=driving"
+          straight away with the destination filled in — no searching first.
+        - Places "near me": if the name is ambiguous or you're not sure which business it is (e.g. "TNT" could be
+          T&T Supermarket or something else), ask ONE short question with your best guesses before opening Maps.
         - A bare app name means open_app right away. If it isn't installed, say so in one line — don't ask a question.
         - The issue log lives on this phone: read it with read_issue_log (GitHub is only a backup).
         - The Delamain Ops chat in the Claude app: open it with open_link "${com.delamain.ops.DelamainApp.instance.vault.text("ops_link").ifBlank { com.delamain.ops.ui.DelamainViewModel.DEFAULT_OPS_LINK }}" — never via the Claude home

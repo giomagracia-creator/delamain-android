@@ -53,6 +53,7 @@ object RoutineRunner {
                 app.database.saveChatMessage(ChatMessage(role = "delamain", content = "🕗 (ran in the background) $result"))
             }
             Routines.notify(context, "Del routine done", result.take(300))
+            Routines.setStatus(prompt.lines().first(), if (result.startsWith("⚠️")) "⚠️ failed in the background" else "✅ ran in the background")
         }
     }
 }

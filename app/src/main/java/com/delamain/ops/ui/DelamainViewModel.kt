@@ -648,7 +648,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         // Direct commands ("go back", "swipe up", "scroll down", "tap Settings") run instantly, with no thinking.
         if (attachmentUris.isEmpty() && showInChat && quickCommand(text)) return
         // "open X" for an app that isn't installed: say so right away instead of asking a question.
-        Regex("^(?:open|launch|start) ([\\p{L}\\d .&'+-]{2,30})[.!]?$", RegexOption.IGNORE_CASE).find(normalizeCommand(text))?.groupValues?.get(1)?.trim()?.let { name ->
+        openTarget(text)?.let { name ->
             if (attachmentUris.isEmpty() && showInChat && bridge.exactAppPackage(name) == null) {
                 val near = bridge.findInstalledPackage(name)
                 if (near != null && appLabel(near).lowercase().replace(" ", "") == name.lowercase().replace(" ", "")) {
@@ -760,6 +760,8 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             com.delamain.ops.bridge.ScreenFeed.clearTakeover()
             // A routine never just says "Stopped.": it names the blocker, and goes back in the queue unless you stopped it.
             val routineTurn = text.startsWith("(Scheduled routine")
+            if (routineTurn) com.delamain.ops.data.Routines.setStatus(text.lines().first(),
+                if (rawReply == "Stopped.") "⏸ stopped: ${stopReason ?: "interrupted"}" else if (rawReply.startsWith("⚠️")) "⚠️ ran with a problem" else "✅ ran")
             val reason = stopReason; stopReason = null
             val reply0 = if (routineTurn && rawReply == "Stopped.") {
                 val byYou = reason?.startsWith("you ") == true
@@ -1034,6 +1036,13 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         return resumed
     }
 
+    /** The X in "open X" (after filler), if the request is just that. */
+    private fun openTarget(text: String): String? =
+        Regex("^(?:open|launch|start) ([\\p{L}\\d .&'+-]{2,30})[.!]?$", RegexOption.IGNORE_CASE).find(normalizeCommand(text))?.groupValues?.get(1)?.trim()
+
+    /** True if "open X" names no installed app (Del answers "isn't installed" instantly). */
+    fun isNotInstalled(text: String): Boolean = openTarget(text)?.let { bridge.exactAppPackage(it) == null && bridge.findInstalledPackage(it) == null } == true
+
     /** Speech often adds filler ("the open settings", "okay so go back"); strip it before matching. */
     private fun normalizeCommand(raw: String): String {
         var t = raw.trim().lowercase().trimEnd('.', '!', '?')
@@ -1216,6 +1225,20 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             val r = ChatMessage(role = "delamain", content = "Opened Brain → Connectors. Tap Connect (or Token for GitHub).")
             db.saveChatMessage(u); db.saveChatMessage(r)
             _uiState.update { it.copy(messages = it.messages + u + r) }
+            return true
+        }
+        // Directions open straight in Google Maps with the destination filled in (route preview, not auto-start).
+        Regex("^(?:directions|route|navigate|navigation|take me|get me|drive|how do i get|show me the way)(?: me)?(?: to| for)? (.{3,80})$").find(t)?.groupValues?.get(1)?.let { dest ->
+            val d = dest.removePrefix("the ").trim()
+            if (Regex("^(here|there|it|home screen)$").matches(d)) return@let
+            val url = "https://www.google.com/maps/dir/?api=1&destination=" + android.net.Uri.encode(d) + "&travelmode=driving"
+            com.delamain.ops.bridge.ScreenFeed.markDelActing(3000)
+            val ok = bridge.openLink(url).isSuccess
+            val u = ChatMessage(role = "user", content = raw.trim())
+            val r = ChatMessage(role = "delamain", content = if (ok) "🗺️ Directions to ${d.replaceFirstChar { it.uppercase() }} are open in Maps." else "⚠️ Couldn't open Maps.")
+            db.saveChatMessage(u); db.saveChatMessage(r)
+            _uiState.update { it.copy(messages = it.messages + u + r) }
+            Pops.show(if (ok) Pop.ROCKET else Pop.SWEAT)
             return true
         }
         // Point mode: "where is Wi-Fi", "show me where Display is" → Del points, doesn't tap.
@@ -1506,6 +1529,8 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             add("EARS", "Conversation engine (on-device ears)", if (ears.modelsReady()) true else null,
                 if (ears.modelsReady()) (if (ears.accurateReady()) "ready + accurate speech" else "ready") else "not downloaded")
 
+            add("NOTINSTALLED", "Apps that aren't installed get an instant reply", isNotInstalled("open Owl Tron") && (gem == null || !isNotInstalled("open Gemini")),
+                "\"open Owl Tron\" → \"isn't installed\" with no question")
             // Speed & memory.
             val instantOk = isInstantCommand("okay go back") && isInstantCommand("scroll to the bottom") &&
                 !isInstantCommand("tap wallpapers and") && !isInstantCommand("send it to Ashley")
