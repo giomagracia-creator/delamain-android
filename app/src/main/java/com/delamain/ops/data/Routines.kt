@@ -204,6 +204,8 @@ class RoutineReceiver : BroadcastReceiver() {
         val id = intent.getLongExtra("routine_id", -1)
         val r = routines.routines().firstOrNull { it.id == id } ?: return
         routines.schedule(r) // arm the next one
+        // Run each routine once: a duplicate fire within 20 minutes of the last run is skipped.
+        if (ranRecently(r.prompt)) return
         val prompt = "(Scheduled routine) ${r.prompt}"
         val km = context.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
         val locked = km.isKeyguardLocked
@@ -249,7 +251,38 @@ class RoutineReceiver : BroadcastReceiver() {
         }
 
         /** Called when the phone is unlocked or screen control comes back: runs a routine that was waiting. */
-        fun requeue(prompt: String) = queuePending(Routine(0, prompt.removePrefix("(Scheduled routine) "), 0, 0, "daily"))
+        /**
+         * Puts an interrupted routine back in the queue — once. Combined "held routines" runs aren't re-queued as a
+         * block (that's what caused repeated "Stopped" re-fires); each part keeps its own status instead.
+         */
+        fun requeue(prompt: String) {
+            if (prompt.startsWith("(Scheduled routines held")) return
+            val p = prompt.removePrefix("(Scheduled routine) ").lines().first().trim()
+            val vault = DelamainApp.instance.vault
+            val key = "routine_requeued:" + p.hashCode()
+            if (vault.text(key) == "1") return
+            vault.setText(key, "1")
+            queuePending(Routine(0, p, 0, 0, "daily"))
+        }
+
+        private fun lastRunKey(p: String) = "routine_lastrun:" + p.removePrefix("(Scheduled routine) ").lines().first().trim().hashCode()
+
+        fun ranRecently(prompt: String): Boolean =
+            System.currentTimeMillis() - (DelamainApp.instance.vault.text(lastRunKey(prompt)).toLongOrNull() ?: 0L) < 20 * 60_000
+
+        /** Called when a routine turn ends: releases the run lock; a finished run resets its one re-queue. */
+        fun finishedRunning(prompt: String, ok: Boolean) {
+            val vault = DelamainApp.instance.vault
+            vault.setText("routine_running_until", "")
+            if (ok) {
+                prompt.removePrefix("(Scheduled routine) ").lines().filter { it.isNotBlank() }.forEach { line ->
+                    val p = line.substringAfter(") ").trim()
+                    vault.setText(lastRunKey(p), System.currentTimeMillis().toString())
+                    vault.setText("routine_requeued:" + p.hashCode(), "")
+                }
+                vault.setText(lastRunKey(prompt), System.currentTimeMillis().toString())
+            }
+        }
 
         private fun queuePending(r: Routine) {
             val vault = DelamainApp.instance.vault
@@ -265,12 +298,17 @@ class RoutineReceiver : BroadcastReceiver() {
             vault.text("routine_pending").takeIf { it.isNotBlank() }?.let {
                 vault.setText("routine_queue", (vault.text("routine_queue") + "\nearlier|$it").trim()); vault.setText("routine_pending", "")
             }
+            // One at a time: if held routines are already running, don't start them again.
+            if ((vault.text("routine_running_until").toLongOrNull() ?: 0L) > System.currentTimeMillis()) return
             val queue = vault.text("routine_queue").lines().filter { it.contains('|') }
-            if (queue.isEmpty()) return
+                .distinctBy { it.substringAfter('|').trim().lowercase() }
+                .filterNot { ranRecently(it.substringAfter('|')) }
+            if (queue.isEmpty()) { vault.setText("routine_queue", ""); return }
             // Still locked? Keep waiting for the unlock.
             val km = context.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
             if (km.isKeyguardLocked) return
             vault.setText("routine_queue", "")
+            vault.setText("routine_running_until", (System.currentTimeMillis() + 15 * 60_000).toString())
             val bridgeOn = com.delamain.ops.bridge.BridgeStatus.accessibility(context) == com.delamain.ops.bridge.BridgeStatus.Level.ON
             val now = java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault()).format(java.util.Date())
             val list = queue.mapIndexed { i, q -> "${i + 1}. (due ${q.substringBefore('|')}) ${q.substringAfter('|')}" }

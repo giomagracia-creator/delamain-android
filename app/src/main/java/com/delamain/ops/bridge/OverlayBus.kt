@@ -45,6 +45,9 @@ object OverlayBus {
     /** True while the main screen's view model is alive and can run requests. */
     @Volatile var brainAlive: Boolean = false
 
+    /** Only one view model handles commands (so a routine can't run twice). */
+    @Volatile var brainOwner: Int = 0
+
     val state = MutableStateFlow(OverlaySnapshot())
     val commands = MutableSharedFlow<OverlayCommand>(extraBufferCapacity = 8)
 

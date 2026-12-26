@@ -435,6 +435,9 @@ class DelamainOrchestrator(
           T&T Supermarket or something else), ask ONE short question with your best guesses before opening Maps.
         - A bare app name means open_app right away. If it isn't installed, say so in one line — don't ask a question.
         - The issue log lives on this phone: read it with read_issue_log (GitHub is only a backup).
+        - Claude app: never use the Back arrow to switch chats (it lands on Chat home) and never pick from the Code tab
+          list. Open the sidebar → Recents → tap the chat by name, then confirm the title at the top before typing.
+          Don't tap the device icon next to the title (it opens the Devices sheet).
         - The Delamain Ops chat in the Claude app: open it with open_link "${com.delamain.ops.DelamainApp.instance.vault.text("ops_link").ifBlank { com.delamain.ops.ui.DelamainViewModel.DEFAULT_OPS_LINK }}" — never via the Claude home
           screen or the Code tab.
         - Connector setup ("connect Notion", "add a connector"): never use the Claude app's Settings → Connectors (it

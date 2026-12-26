@@ -52,7 +52,7 @@ class DelExtras(
         "create_project_space", "sync_brain", "schedule_routine", "list_routines", "cancel_routine",
         "watch_for", "wait_for_screen", "clear_notifications", "triage_notifications",
         "save_routing_rule", "remove_routing_rule", "set_issue_status", "send_in_ai_chat",
-        "read_screen_text", "project_files", "point_at", "read_issue_log"
+        "read_screen_text", "project_files", "point_at", "read_issue_log", "save_contact_nickname"
     )
 
     val definitions: List<JsonObject> = listOf(
@@ -67,6 +67,8 @@ class DelExtras(
             "app" to "string:App name to watch (Grok, ChatGPT, Gemini, Amazon…), or empty for any", "contains" to "string:Words the notification must contain, or empty",
             "note" to "string:What to say, e.g. ChatGPT finished your report", "repeat" to "boolean:keep watching after the first match"),
         tool("send_in_ai_chat", "Send what you typed in an AI app or bot chat (Grok, Morpheus, ChatGPT, Gemini…). Tries the Send button, then enter, then the bottom-right Send spot, and confirms the message posted. Use this instead of tapping Send yourself. Not for texting people."),
+        tool("save_contact_nickname", "Remember that a nickname means a saved contact (e.g. Wifey → Joan Magracia), so drafts to that nickname work.",
+            "nickname" to "string:What the user calls them", "contact" to "string:The contact's name as saved"),
         tool("read_issue_log", "Del's issue log and lessons, read from this phone (no GitHub needed).",
             "status" to "string:open (default) or all"),
         tool("point_at", "Point at a button or setting without tapping it (\"where is Wi-Fi?\", \"show me\"). Del flies there and points.",
@@ -113,6 +115,12 @@ class DelExtras(
                 }
             }
         }
+        "save_contact_nickname" -> text(runCatching {
+            val pb = com.delamain.ops.bridge.PhoneBridge(com.delamain.ops.DelamainApp.instance)
+            require(input.s("nickname").isNotBlank() && input.s("contact").isNotBlank()) { "Need both nickname and contact." }
+            pb.saveContactAlias(input.s("nickname"), input.s("contact"))
+            "Saved: \"${input.s("nickname")}\" means ${input.s("contact")}."
+        })
         "read_issue_log" -> text(runCatching {
             val all = db.getMemories(limit = 400)
             val issues = all.filter { it.category == "issue" }

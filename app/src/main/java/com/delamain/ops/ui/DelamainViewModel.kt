@@ -402,6 +402,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         }
         viewModelScope.launch {
             com.delamain.ops.bridge.OverlayBus.commands.collect { cmd ->
+                if (com.delamain.ops.bridge.OverlayBus.brainOwner != System.identityHashCode(this@DelamainViewModel)) return@collect
                 when (cmd) {
                     is com.delamain.ops.bridge.OverlayCommand.SendText -> sendUserPrompt(cmd.text)
                     com.delamain.ops.bridge.OverlayCommand.ToggleMic -> toggleVoiceInput()
@@ -414,6 +415,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
         }
         DelamainNotificationListener.onNewEventCallback = { refreshLocalStores() }
         com.delamain.ops.bridge.OverlayBus.brainAlive = true
+        com.delamain.ops.bridge.OverlayBus.brainOwner = System.identityHashCode(this)
         viewModelScope.launch {
             com.delamain.ops.bridge.OverlayBus.nudges.collect { line -> nudge(line) }
         }
@@ -763,6 +765,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             if (routineTurn) com.delamain.ops.data.Routines.setStatus(text.lines().first(),
                 if (rawReply == "Stopped.") "⏸ stopped: ${stopReason ?: "interrupted"}" else if (rawReply.startsWith("⚠️")) "⚠️ ran with a problem" else "✅ ran")
             val reason = stopReason; stopReason = null
+            if (routineTurn) com.delamain.ops.data.RoutineReceiver.finishedRunning(text, ok = rawReply != "Stopped.")
             val reply0 = if (routineTurn && rawReply == "Stopped.") {
                 val byYou = reason?.startsWith("you ") == true
                 if (!byYou) com.delamain.ops.data.RoutineReceiver.requeue(text)
@@ -876,6 +879,10 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             val to = action.target.trim()
             var resolvedTo = to
             if (!to.contains('@') && to.none { it.isDigit() }) {
+                if (!bridge.canReadContacts()) return ToolOutcome(
+                    "Not drafted: Del isn't allowed to read contacts, so \"$to\" can't be looked up. Tell the user to allow " +
+                        "Contacts for Delamain (Brain → step 1), or to give the number.", isError = true
+                )
                 val matches = bridge.matchContacts(to)
                 when {
                     matches.size > 1 -> return ToolOutcome(
@@ -886,7 +893,7 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
                     matches.size == 1 -> resolvedTo = "${plainName(matches[0].first)} (${matches[0].second})"
                     else -> return ToolOutcome(
                         "Not drafted: no contact matches \"$to\". Ask the user for the contact's name as saved (or the number). " +
-                            "If it's a nickname or relationship (wife, mom), ask which contact that is and save it with save_memory.", isError = true
+                            "If it's a nickname or relationship (wife, mom), ask which contact that is, then save_contact_nickname so it works next time.", isError = true
                     )
                 }
             }
@@ -926,7 +933,14 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             ActionType.UI_TYPE_TEXT -> {
                 // Pressing enter in a messaging or email app sends the message.
                 val pkg = DelamainAccessibilityService.instance?.rootInActiveWindow?.packageName?.toString().orEmpty()
-                if (action.target.contains("enter") && pkg in MESSAGING_APPS && !(savedDrafts.isNotEmpty() && userGaveGoAhead())) {
+                // Claude app: confirm the chat title before typing into it (wrong sessions open easily).
+                val wantChat = Regex("\\b(delamain ops|del ops)\\b", RegexOption.IGNORE_CASE).containsMatchIn(userTurnText)
+                val top = if (pkg == "com.anthropic.claude" && wantChat)
+                    DelamainAccessibilityService.instance?.screen?.allText()?.lines()?.take(6)?.joinToString(" ").orEmpty() else null
+                if (top != null && !Regex("delamain ops", RegexOption.IGNORE_CASE).containsMatchIn(top)) {
+                    "Held: this isn't the Delamain Ops chat (title doesn't match). Open the sidebar → Recents → tap " +
+                        "\"Delamain Ops\" by number, check the title, then type."
+                } else if (action.target.contains("enter") && pkg in MESSAGING_APPS && !(savedDrafts.isNotEmpty() && userGaveGoAhead())) {
                     "Held: pressing enter here would send the message. Show it with draft_message first; send only after the user says send in their NEXT message."
                 } else null
             }
@@ -1013,6 +1027,27 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             lastBridgeWarnAt = now
             com.delamain.ops.data.Routines.notifySettings(app, "Del can't control the screen", line)
         }
+    }
+
+    private fun screenUsable(): Boolean {
+        val pm = app.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+        val km = app.getSystemService(android.content.Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+        return pm.isInteractive && !km.isKeyguardLocked
+    }
+
+    /** Waits for the screen to be on and unlocked again; tells you once. True if it came back. */
+    private suspend fun waitForUsableScreen(): Boolean {
+        _uiState.update { it.copy(liveStep = "Paused: screen is off/locked — unlock and I'll carry on.") }
+        com.delamain.ops.data.Routines.notify(app, "Del paused", "Your screen turned off or locked mid-task. Unlock and I'll finish.")
+        val start = System.currentTimeMillis()
+        while (!screenUsable() && System.currentTimeMillis() - start < 5 * 60_000) {
+            if (!_uiState.value.isBusy) return false
+            kotlinx.coroutines.delay(500)
+        }
+        if (!screenUsable()) return false
+        kotlinx.coroutines.delay(700)
+        _uiState.update { it.copy(liveStep = "Back on it.") }
+        return true
     }
 
     @Volatile private var takeoverAnnounced = false
@@ -1529,6 +1564,8 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
             add("EARS", "Conversation engine (on-device ears)", if (ears.modelsReady()) true else null,
                 if (ears.modelsReady()) (if (ears.accurateReady()) "ready + accurate speech" else "ready") else "not downloaded")
 
+            add("CONTACTS", "Contact lookup (names, nicknames, recent callers)", if (bridge.canReadContacts()) true else false,
+                if (bridge.canReadContacts()) "contacts readable · nicknames you teach are remembered" else "Contacts permission is off — allow it in Brain → step 1")
             add("NOTINSTALLED", "Apps that aren't installed get an instant reply", isNotInstalled("open Owl Tron") && (gem == null || !isNotInstalled("open Gemini")),
                 "\"open Owl Tron\" → \"isn't installed\" with no question")
             // Speed & memory.
@@ -1617,6 +1654,11 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     private fun riskyTapRefusal(action: ProposedAction): String? {
         val screen = DelamainAccessibilityService.instance?.screen ?: return null
         val (label, pkg) = screen.tapLabelFor(action.type, action.target)
+        // Claude app: the device icon beside the chat title opens the Devices sheet — never what Del wants.
+        if (pkg == "com.anthropic.claude" && Regex("\\b(devices?|device picker|connect(ed)? device|computer)\\b", RegexOption.IGNORE_CASE).containsMatchIn(label) &&
+            !Regex("\\bdevice", RegexOption.IGNORE_CASE).containsMatchIn(userTurnText)
+        ) return "Held: that's the Devices icon next to the chat title (it opens the Devices sheet). Use the sidebar " +
+            "(tap by number) to switch chats, or the reply box to type."
         // Deletes are checked everywhere (AI apps too): count + permanent-or-Trash first, then wait for a yes.
         if (label.isNotBlank() && DELETE_BUTTON.containsMatchIn(label)) {
             if (!deleteApproved && deleteBriefed &&
@@ -1694,6 +1736,13 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     @Volatile private var missStreak = 0
 
     private suspend fun runAndAudit(evaluated: EvaluatedAction): ToolOutcome {
+        // Screen off or locked mid-task: nothing on screen can work. Wait (up to 5 min) for you to unlock, then carry on.
+        if (evaluated.action.type in SCREEN_ONLY && !screenUsable()) {
+            if (!waitForUsableScreen()) return ToolOutcome(
+                "NOT RUN: the phone screen is off or locked and wasn't unlocked within 5 minutes. Stop and tell the user " +
+                    "in one line: \"Your screen locked, so I paused. Unlock and say go and I'll finish.\"", isError = true
+            )
+        }
         // You took over mid-task: wait for "go" instead of fighting you for the phone.
         if (com.delamain.ops.bridge.ScreenFeed.userTookOver.value && evaluated.action.type !in QUIET_ACTIONS) {
             if (waitForResume()) return ToolOutcome(
@@ -2014,14 +2063,20 @@ class DelamainViewModel(application: Application) : AndroidViewModel(application
     override fun onCleared() {
         super.onCleared()
         // Closing Del mid-routine: put it back in the queue so it runs again instead of silently stopping.
-        if (_uiState.value.isBusy && userTurnText.startsWith("(Scheduled routine")) {
+        if (_uiState.value.isBusy && userTurnText.startsWith("(Scheduled routine") &&
+            com.delamain.ops.bridge.OverlayBus.brainOwner == System.identityHashCode(this)
+        ) {
             com.delamain.ops.data.RoutineReceiver.requeue(userTurnText.substringBefore("\n\n(App note"))
+            com.delamain.ops.data.RoutineReceiver.finishedRunning(userTurnText, ok = false)
         }
         stopTask("Del's screen was closed")
         DelamainNotificationListener.onNewEventCallback = null
         voiceController.shutdown()
         ears.stop()
-        com.delamain.ops.bridge.OverlayBus.brainAlive = false
+        if (com.delamain.ops.bridge.OverlayBus.brainOwner == System.identityHashCode(this)) {
+            com.delamain.ops.bridge.OverlayBus.brainAlive = false
+            com.delamain.ops.bridge.OverlayBus.brainOwner = 0
+        }
     }
 
     companion object {

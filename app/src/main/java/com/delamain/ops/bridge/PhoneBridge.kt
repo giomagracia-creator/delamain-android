@@ -88,8 +88,103 @@ class PhoneBridge(private val context: Context) {
     }
 
     /** Every contact whose name contains [nameQuery]: display name to first number. */
+    /** True if Del may read contacts (otherwise lookups can't work and the user should be told). */
+    fun canReadContacts(): Boolean = hasPermission(Manifest.permission.READ_CONTACTS)
+
+    @Volatile private var contactCache: List<Triple<String, String, String>> = emptyList() // name, number, nickname
+    @Volatile private var contactCacheAt = 0L
+
+    /** All contacts with a phone number (plus nicknames), kept in RAM for 5 minutes. */
+    private fun allContacts(): List<Triple<String, String, String>> {
+        if (System.currentTimeMillis() - contactCacheAt < 300_000 && contactCache.isNotEmpty()) return contactCache
+        val nick = HashMap<String, String>()
+        runCatching {
+            context.contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(ContactsContract.Data.CONTACT_ID, ContactsContract.CommonDataKinds.Nickname.NAME),
+                "${ContactsContract.Data.MIMETYPE} = ?", arrayOf(ContactsContract.CommonDataKinds.Nickname.CONTENT_ITEM_TYPE), null
+            )?.use { c -> while (c.moveToNext()) nick[c.getString(0).orEmpty()] = c.getString(1).orEmpty() }
+        }
+        val out = linkedMapOf<String, Triple<String, String, String>>()
+        runCatching {
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER,
+                    ContactsContract.CommonDataKinds.Phone.CONTACT_ID),
+                null, null, null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val n = c.getString(0).orEmpty()
+                    if (n.isNotBlank() && n !in out) out[n] = Triple(n, c.getString(1).orEmpty(), nick[c.getString(2).orEmpty()].orEmpty())
+                }
+            }
+        }
+        contactCache = out.values.toList(); contactCacheAt = System.currentTimeMillis()
+        return contactCache
+    }
+
+    /** "Joan Magracía 👶" → "joan magracia": no emoji, accents or punctuation, for comparing names. */
+    private fun norm(s: String): String = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}"), "").lowercase().replace(Regex("[^a-z0-9 ]"), " ").replace(Regex("\\s+"), " ").trim()
+
+    /** Names you've told Del (nickname → saved contact name), e.g. "wifey" → "Joan Magracia". */
+    private fun aliasFor(query: String): String? = com.delamain.ops.DelamainApp.instance.vault.text("contact_aliases").lines()
+        .firstOrNull { it.substringBefore('=').trim() == norm(query) }?.substringAfter('=')?.trim()?.takeIf { it.isNotBlank() }
+
+    fun saveContactAlias(nickname: String, contactName: String) {
+        val vault = com.delamain.ops.DelamainApp.instance.vault
+        val key = norm(nickname)
+        val lines = vault.text("contact_aliases").lines().filter { it.isNotBlank() && it.substringBefore('=').trim() != key }
+        vault.setText("contact_aliases", (lines + "$key=$contactName").joinToString("\n"))
+    }
+
+    /**
+     * Finds contacts by name, nickname, a nickname you've taught Del, or a recent caller. Returns one match when
+     * one is clearly meant (exact name, exact first name, nickname), several only when it's genuinely unclear.
+     */
     fun matchContacts(nameQuery: String): List<Pair<String, String>> {
         if (!hasPermission(Manifest.permission.READ_CONTACTS) || nameQuery.isBlank()) return emptyList()
+        val all = allContacts()
+        val q = norm(aliasFor(nameQuery) ?: nameQuery)
+        if (q.isBlank()) return emptyList()
+        fun pairs(l: List<Triple<String, String, String>>) = l.map { it.first to it.second }
+        // 1. Exact full name, or exact nickname.
+        all.filter { norm(it.first) == q || (it.third.isNotBlank() && norm(it.third) == q) }.let { if (it.isNotEmpty()) return pairs(it) }
+        // 2. Exact first name (only one person with it).
+        all.filter { norm(it.first).substringBefore(' ') == q }.let { if (it.size == 1) return pairs(it) }
+        // 3. Every word you said starts a word of the name ("K Wagner" → Karen Wagner, "Joan" → Joan Magracia).
+        val words = q.split(' ')
+        all.filter { c -> val parts = norm(c.first).split(' '); words.all { w -> parts.any { it.startsWith(w) } } }
+            .let { if (it.isNotEmpty()) return pairs(it) }
+        // 4. A recent caller with that name.
+        recentCallers().filter { (n, _) -> norm(n).contains(q) }.let { if (it.isNotEmpty()) return it.distinctBy { p -> p.first } }
+        // 5. Close spelling ("Joanne" for "Joan", small speech-to-text slips).
+        return pairs(all.filter { c -> norm(c.first).split(' ').any { similar(it, q) } || similar(norm(c.first), q) })
+    }
+
+    private fun recentCallers(): List<Pair<String, String>> = runCatching {
+        if (!hasPermission(Manifest.permission.READ_CALL_LOG)) return emptyList()
+        context.contentResolver.query(
+            android.provider.CallLog.Calls.CONTENT_URI,
+            arrayOf(android.provider.CallLog.Calls.CACHED_NAME, android.provider.CallLog.Calls.NUMBER),
+            null, null, "${android.provider.CallLog.Calls.DATE} DESC"
+        )?.use { c ->
+            val out = mutableListOf<Pair<String, String>>()
+            while (c.moveToNext() && out.size < 200) { val n = c.getString(0).orEmpty(); if (n.isNotBlank()) out.add(n to c.getString(1).orEmpty()) }
+            out
+        }.orEmpty()
+    }.getOrDefault(emptyList())
+
+    private fun similar(a: String, b: String): Boolean {
+        if (a.isEmpty() || b.isEmpty() || kotlin.math.abs(a.length - b.length) > 2) return false
+        val d = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) { var prev = d[0]; d[0] = i
+            for (j in 1..b.length) { val t = d[j]; d[j] = minOf(d[j] + 1, d[j - 1] + 1, prev + if (a[i - 1] == b[j - 1]) 0 else 1); prev = t } }
+        return d[b.length] <= (if (b.length <= 4) 1 else 2)
+    }
+
+    @Suppress("unused")
+    private fun matchContactsOld(nameQuery: String): List<Pair<String, String>> {
         val direct = matchContactsLike(nameQuery)
         if (direct.isNotEmpty()) return direct
         // Looser: every word you said starts a word of the name ("K Wagner" → "Karen Wagner", "Mark W" → "Mark Wong").
